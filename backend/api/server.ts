@@ -18,7 +18,10 @@ import { requireAuth } from "./middleware/requireAuth.js";
 
 const FRONTEND_DIST = resolve(findProjectRoot(import.meta.url), "frontend", "dist");
 
-export function startApiServer(): void {
+// Builds the Express app without starting a listener. Used by:
+//  - api/index.ts (Vercel serverless function)
+//  - startApiServer() below (Railway / local dev)
+export function createApp(): express.Express {
   const app = express();
   // credentials: true (required for the session cookie) can't pair with the wildcard origin, so an
   // explicit origin is needed — same-origin in production (one process serves both frontend and
@@ -51,6 +54,8 @@ export function startApiServer(): void {
   app.use("/api/dashboard", requireAuth, dashboardRouter);
   app.use("/api/gmail", requireAuth, gmailRouter);
 
+  // On Vercel the frontend is served by Vercel's static hosting, so this block is skipped there
+  // (the dist folder isn't part of the function bundle).
   const frontendBuilt = existsSync(FRONTEND_DIST);
   console.error(
     frontendBuilt
@@ -69,6 +74,12 @@ export function startApiServer(): void {
     res.status(500).json({ error: "Something went wrong on the server." });
   });
 
+  return app;
+}
+
+// Railway / local dev: create the app and listen on a port.
+export function startApiServer(): void {
+  const app = createApp();
   const port = Number(process.env.PORT) || Number(process.env.API_PORT) || 4000;
   app.listen(port, () => {
     console.error(`[api] Unhinged Debt Collector API listening on http://localhost:${port}`);
