@@ -4,7 +4,7 @@
  * Turns an uploaded photo (a restaurant bill, a Google Pay/UPI screenshot, a
  * Splitwise screenshot, a receipt, a payment confirmation — anything) into
  * structured expense data. It does NOT create debts, touch people, or send
- * Telegram — it only reads.
+ * messages — it only reads.
  *
  * Groq Vision is tried first, but only if GROQ_VISION_MODEL is actually set
  * (standard Groq accounts have no vision-capable model — verified directly
@@ -62,11 +62,6 @@ const EXTRACTION_MAX_TOKENS = 3072;
 const DEBUG = process.env.NODE_ENV !== "production";
 function debugLog(...args: unknown[]): void {
   if (DEBUG) console.log("[expense-extract]", ...args);
-}
-
-/** Groq's own inability to produce a schema-valid completion — as opposed to auth/network errors. */
-function isJsonGenerationFailure(error: unknown): boolean {
-  return error instanceof AiRequestError && /json/i.test(error.message);
 }
 
 async function runExtraction(call: () => Promise<string>): Promise<ExpenseExtraction> {
@@ -156,10 +151,7 @@ export async function readExpenseFromImage(imageBuffer: Buffer, mediaType: strin
       debugLog("vision extraction succeeded");
       return { extraction, method: "vision" };
     } catch (error) {
-      if (isJsonGenerationFailure(error)) {
-        debugLog("vision call returned malformed/no JSON — treating as an honest 'couldn't read this'");
-        return { extraction: emptyExpenseExtraction(), method: "vision", extractionFailed: true };
-      }
+      // Whatever went wrong (malformed JSON, rate limit, outage), OCR + the text reader still get a go.
       console.error(
         `[expense-extract] Groq vision attempt failed (model=${visionModel}), falling back to OCR:`,
         error instanceof Error ? error.message : error
@@ -167,6 +159,12 @@ export async function readExpenseFromImage(imageBuffer: Buffer, mediaType: strin
     }
   }
 
-  const { extraction, extractionFailed } = await readViaOcr(imageBuffer);
-  return { extraction, method: "ocr", extractionFailed };
+  try {
+    const { extraction, extractionFailed } = await readViaOcr(imageBuffer);
+    return { extraction, method: "ocr", extractionFailed };
+  } catch (error) {
+    // Even OCR itself crashing never fails the upload: the user just fills in the details by hand.
+    console.error("[expense-extract] OCR failed — leaving the fields for the user to fill in:", error);
+    return { extraction: emptyExpenseExtraction(), method: "ocr", extractionFailed: true };
+  }
 }

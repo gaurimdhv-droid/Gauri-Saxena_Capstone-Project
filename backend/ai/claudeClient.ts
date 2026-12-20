@@ -2,7 +2,7 @@
  * Backup AI provider. Groq (backend/ai/groqClient.ts) stays the primary; when a Groq call fails —
  * most often its free-tier daily token limit, but also an outage or a bad response — the same
  * request (same system prompt, same text or image) is sent here instead, so reminders, thank-you
- * messages, receipt reading and the Gmail AI fallback keep working. Only active when
+ * messages and receipt reading keep working. Only active when
  * ANTHROPIC_API_KEY is set; without it every caller behaves exactly as before.
  *
  * Returns the model's raw text, same as the Groq path — every caller already parses it with

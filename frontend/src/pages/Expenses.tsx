@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import {
-  ApiError,
   generateMessage,
   getExpense,
   getHealth,
@@ -9,16 +8,14 @@ import {
   markDebtPaid,
   removeDebt,
   removeExpense,
-  sendDebtViaTelegram,
+  sendDebtByEmail,
   type Expense,
   type ExpenseDebtDetail,
-  type GmailSyncSummary,
 } from "../api/client";
 import { formatCurrency, formatDate, formatDateTime } from "../lib/format";
 import { StatusBadge } from "../components/StatusBadge";
 import { ToneBadge } from "../components/ToneBadge";
 import { ErrorBanner } from "../components/ErrorBanner";
-import { GmailSyncControl } from "../components/GmailSync";
 
 interface DebtActionState {
   sending?: boolean;
@@ -163,12 +160,10 @@ export function Expenses() {
       if (!debt.message) {
         await generateMessage(debt.id);
       }
-      await sendDebtViaTelegram(debt.id);
+      await sendDebtByEmail(debt.id);
     } catch (err) {
       sendError =
-        err instanceof ApiError && err.notVerified
-          ? `${err.message} (this person hasn't verified their Telegram yet)`
-          : err instanceof Error
+        err instanceof Error
           ? err.message
           : "Couldn't send the reminder.";
     }
@@ -367,8 +362,6 @@ export function Expenses() {
                           onSend={() => handleSendReminder(expense.id, debt)}
                           onMarkPaid={() => handleMarkPaid(expense.id, debt)}
                           onRemove={() => handleRemoveDebt(expense.id, debt)}
-                          onSynced={(summary) => updateDebt(expense.id, debt.id, { gmailSync: summary })}
-                          onGmailMarkedPaid={(paidAt) => updateDebt(expense.id, debt.id, { status: "PAID", paidAt })}
                         />
                       ))}
                     </div>
@@ -453,8 +446,6 @@ function DebtRow({
   onSend,
   onMarkPaid,
   onRemove,
-  onSynced,
-  onGmailMarkedPaid,
 }: {
   debt: ExpenseDebtDetail;
   expanded: boolean;
@@ -467,8 +458,6 @@ function DebtRow({
   onSend: () => void;
   onMarkPaid: () => void;
   onRemove: () => void;
-  onSynced: (summary: GmailSyncSummary) => void;
-  onGmailMarkedPaid: (paidAt: string | null) => void;
 }) {
   const sentReminders = debt.reminders.filter((r) => r.status === "SENT");
   const latestSent = sentReminders[0] ?? null;
@@ -503,17 +492,6 @@ function DebtRow({
         </button>
       ) : (
         <div className="flex items-center justify-between gap-3">{summary}</div>
-      )}
-
-      {debt.status === "UNPAID" && (
-        <div className="mt-1.5">
-          <GmailSyncControl
-            debtId={debt.id}
-            gmailSync={debt.gmailSync}
-            onSynced={onSynced}
-            onMarkedPaid={onGmailMarkedPaid}
-          />
-        </div>
       )}
 
       {expanded && (
@@ -592,6 +570,9 @@ function DebtRow({
               >
                 {action.markingPaid ? "Updating…" : "Mark as paid"}
               </button>
+              <p className="w-full text-xs text-ink-faint">
+                Got the money? Mark it paid yourself to stop the reminders and send a thank-you.
+              </p>
             </div>
           )}
 

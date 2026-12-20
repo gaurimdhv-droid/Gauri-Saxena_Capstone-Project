@@ -4,11 +4,11 @@
  * one explicit step; nothing here chains straight through from generating a
  * message to sending it — that only ever happens across two separate HTTP
  * requests, the second one only ever triggered by the user's own
- * "Send on Telegram" click.
+ * "Send email" click.
  *
  * This file never touches a skill directly — it only ever calls the
  * matching agent (profileAgent, expenseReaderAgent, debtCalculationAgent,
- * debtAgent, contextAgent, messageDraftAgent, telegramAgent, reminderAgent),
+ * debtAgent, contextAgent, messageDraftAgent, emailAgent, reminderAgent),
  * each of which owns exactly one skill.
  */
 
@@ -18,10 +18,10 @@ import * as debtAgent from "./debtAgent.js";
 import * as debtCalculationAgent from "./debtCalculationAgent.js";
 import * as contextAgent from "./contextAgent.js";
 import * as messageDraftAgent from "./messageDraftAgent.js";
-import * as telegramAgent from "./telegramAgent.js";
+import * as emailAgent from "./emailAgent.js";
 import * as reminderAgent from "./reminderAgent.js";
-import type { ExpenseExtraction, PaidVia, ReminderContext, Tone } from "../backend/ai/types.js";
-import type { Expense, ExpenseDebt, Person } from "../backend/database/database.js";
+import type { ExpenseExtraction, ReminderContext, Tone } from "../backend/ai/types.js";
+import { getUserById, type Expense, type ExpenseDebt, type Person } from "../backend/database/database.js";
 import type { ExpenseReadResult, ExtractionMethod } from "./expenseReaderAgent.js";
 import type { ShareMode } from "./debtCalculationAgent.js";
 
@@ -173,11 +173,30 @@ export async function editDraft(userId: number, debtId: number, message: string)
   return debtAgent.saveDraftMessage(userId, debtId, { message, tone: debt?.tone ?? null, edited: true });
 }
 
+/** What an email's subject line calls this debt, e.g. "₹850 for Dominos". */
+async function describeDebt(userId: number, debt: ExpenseDebt): Promise<string> {
+  const expense = await debtAgent.getExpenseById(userId, debt.expense_id);
+  const currency = expense?.currency && expense.currency !== "INR" ? `${expense.currency} ` : "₹";
+  const amount = `${currency}${Number(debt.amount).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+  return expense?.merchant ? `${amount} for ${expense.merchant}` : amount;
+}
+
+/** The app-user's own name (so each email says who is actually asking) and email (where replies go). */
+async function sender(userId: number): Promise<{ name: string; replyTo: string | null }> {
+  const user = await getUserById(userId);
+  return { name: user?.name?.trim() || "A friend", replyTo: user?.email?.trim() || null };
+}
+
 export async function sendReminder(userId: number, debt: ExpenseDebt, person: Person) {
   if (!debt.message) throw new Error("Generate a message before sending.");
 
   try {
-    const result = await telegramAgent.sendMessage(person, debt.message);
+    const [what, from] = await Promise.all([describeDebt(userId, debt), sender(userId)]);
+    const result = await emailAgent.sendMessage(person, debt.message, {
+      subject: `${from.name} has asked you to pay ${what}`,
+      senderName: from.name,
+      replyTo: from.replyTo,
+    });
     if (!result.success) {
       await reminderAgent.logReminder(userId, {
         debtId: debt.id,
@@ -194,7 +213,7 @@ export async function sendReminder(userId: number, debt: ExpenseDebt, person: Pe
       message: debt.message,
       tone: debt.tone,
       status: "SENT",
-      telegramMessageId: result.telegramMessageId,
+      messageId: result.messageId,
     });
     return { success: true, reminder };
   } catch (error) {
@@ -219,13 +238,12 @@ export async function sendReminder(userId: number, debt: ExpenseDebt, person: Pe
  * is exactly the condition checked below.
  *
  * The thank-you is written only from this debt's own context (who they are, what it was for, how
- * many reminders it took and how heated they got, and `paidVia`) — if it can't be generated (e.g.
+ * many reminders it took and how heated they got) — if it can't be generated (e.g.
  * Groq is rate-limited) nothing is sent; there is deliberately no generic fallback text.
  */
 export async function markDebtPaid(
   userId: number,
-  debtId: number,
-  paidVia: PaidVia = "manual"
+  debtId: number
 ): Promise<ExpenseDebt | undefined> {
   const before = await debtAgent.getDebt(userId, debtId);
   if (!before) return undefined;
@@ -236,20 +254,25 @@ export async function markDebtPaid(
 
   try {
     const person = await profileAgent.findPersonById(userId, updated.person_id);
-    if (!person || !profileAgent.isTelegramVerified(person)) return updated; // nothing to send to
+    if (!person || !profileAgent.hasEmail(person)) return updated; // nothing to send to
     const expense = await debtAgent.getExpenseById(userId, updated.expense_id);
     if (!expense) return updated;
 
     const context = await contextAgent.buildContext(userId, { person, expense, debt: updated });
-    const message = await messageDraftAgent.draftThankYou(context, paidVia);
-    const result = await telegramAgent.sendMessage(person, message);
+    const message = await messageDraftAgent.draftThankYou(context);
+    const [what, from] = await Promise.all([describeDebt(userId, updated), sender(userId)]);
+    const result = await emailAgent.sendMessage(person, message, {
+      subject: `${from.name} got your payment of ${what}`,
+      senderName: from.name,
+      replyTo: from.replyTo,
+    });
     await reminderAgent.logReminder(userId, {
       debtId: updated.id,
       personId: person.id,
       message,
       tone: null,
       status: result.success ? "SENT" : "FAILED",
-      telegramMessageId: result.success ? result.telegramMessageId : undefined,
+      messageId: result.success ? result.messageId : undefined,
     });
   } catch (error) {
     // The paid status change must succeed regardless of whether the thank-you could be sent.

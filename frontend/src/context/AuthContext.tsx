@@ -4,6 +4,7 @@ import {
   login as apiLogin,
   logoutApi,
   recoverAccount as apiRecoverAccount,
+  updateMyEmail,
   type AuthedUser,
 } from "../api/client";
 
@@ -12,7 +13,8 @@ const STORAGE_KEY = "udc.user";
 interface AuthContextValue {
   user: AuthedUser | null;
   loading: boolean;
-  login: (name: string) => Promise<AuthedUser>;
+  login: (name: string, email: string) => Promise<AuthedUser>;
+  updateEmail: (email: string) => Promise<AuthedUser>;
   recoverAccount: (code: string) => Promise<AuthedUser>;
   logout: () => void;
 }
@@ -56,8 +58,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .finally(() => setLoading(false));
   }, []);
 
-  async function login(name: string) {
-    const authed = await apiLogin(name);
+  function remember(authed: AuthedUser) {
     setUser(authed);
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(authed));
@@ -65,6 +66,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // per-viewer convenience only; app still works without persistence
     }
     return authed;
+  }
+
+  async function login(name: string, email: string) {
+    return remember(await apiLogin(name, email));
+  }
+
+  async function updateEmail(email: string) {
+    return remember(await updateMyEmail(email));
   }
 
   async function recoverAccount(code: string) {
@@ -91,7 +100,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, recoverAccount, logout }}>
+    <AuthContext.Provider value={{ user, loading, login, updateEmail, recoverAccount, logout }}>
       {children}
     </AuthContext.Provider>
   );

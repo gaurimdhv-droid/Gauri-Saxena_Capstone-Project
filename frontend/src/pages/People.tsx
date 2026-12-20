@@ -1,23 +1,9 @@
 import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import {
-  createPerson,
-  getHealth,
-  getPerson,
-  listPeople,
-  removePerson,
-  type PersonDetail,
-  type PersonSummary,
-} from "../api/client";
+import { createPerson, listPeople, removePerson, type PersonSummary } from "../api/client";
 import { formatCurrency } from "../lib/format";
 import { ErrorBanner } from "../components/ErrorBanner";
-
-/** Builds the exact text the "Copy instructions" button copies, from the real bot username and
- * this person's real code — never a placeholder, never another person's code. */
-function buildInstructionsText(botUsername: string | null, code: string): string {
-  const botLabel = botUsername ? `@${botUsername}` : "the bot";
-  return `Hey! I'm adding you to my expense thing. Open Telegram and search ${botLabel}, press Start, then send the code ${code} to the bot. Once you've done that, let me know and I'll check the verification here.`;
-}
+import { EMAIL_PATTERN, EmailPreview } from "../components/EmailPreview";
 
 export function People() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -29,22 +15,13 @@ export function People() {
   const [removingId, setRemovingId] = useState<number | null>(null);
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [name, setName] = useState("");
-  const [telegramUsername, setTelegramUsername] = useState("");
+  const [email, setEmail] = useState("");
   const [phoneNumber, setPhoneNumber] = useState("");
   const [relationship, setRelationship] = useState("");
   const [notes, setNotes] = useState("");
   const [keepFormal, setKeepFormal] = useState(false);
   const [saving, setSaving] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
-
-  // Telegram "how to connect" panel state — one open panel at a time, keyed by person id.
-  const [botUsername, setBotUsername] = useState<string | null>(null);
-  const [connectId, setConnectId] = useState<number | null>(null);
-  const [connectDetail, setConnectDetail] = useState<PersonDetail | null>(null);
-  const [connectLoading, setConnectLoading] = useState(false);
-  const [connectError, setConnectError] = useState<string | null>(null);
-  const [showInstructions, setShowInstructions] = useState(true);
-  const [copyFeedback, setCopyFeedback] = useState<"code" | "instructions" | null>(null);
 
   function load() {
     setError(null);
@@ -72,103 +49,34 @@ export function People() {
     );
   }, [searchParams, setSearchParams]);
 
-  useEffect(() => {
-    getHealth()
-      .then((health) => setBotUsername(health.botUsername))
-      .catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    if (!copyFeedback) return;
-    const timer = setTimeout(() => setCopyFeedback(null), 2000);
-    return () => clearTimeout(timer);
-  }, [copyFeedback]);
-
-  function closeConnectPanel() {
-    setConnectId(null);
-    setConnectDetail(null);
-    setConnectError(null);
-  }
-
-  function openConnectPanel(id: number, knownDetail?: PersonDetail) {
-    setConnectId(id);
-    setConnectError(null);
-    // Defaults to hidden — a verified person's panel opens collapsed (they just show "Telegram
-    // connected ✓" plus a toggle). An unverified person always sees the full steps regardless of
-    // this flag, since ConnectPanel's `showSteps` is `!verified || showInstructions`.
-    setShowInstructions(false);
-    if (knownDetail) {
-      setConnectDetail(knownDetail);
-      return;
-    }
-    setConnectDetail(null);
-    setConnectLoading(true);
-    getPerson(id)
-      .then(setConnectDetail)
-      .catch((err) => setConnectError(err instanceof Error ? err.message : "Couldn't load connection details."))
-      .finally(() => setConnectLoading(false));
-  }
-
-  function toggleConnectPanel(id: number) {
-    if (connectId === id) {
-      closeConnectPanel();
-    } else {
-      openConnectPanel(id);
-    }
-  }
-
-  async function refreshConnectStatus() {
-    if (!connectId) return;
-    setConnectLoading(true);
-    setConnectError(null);
-    try {
-      const detail = await getPerson(connectId);
-      setConnectDetail(detail);
-      setPeople((prev) =>
-        prev?.map((p) => (p.id === detail.id ? { ...p, telegramVerified: detail.telegramVerified } : p)) ?? prev
-      );
-    } catch (err) {
-      setConnectError(err instanceof Error ? err.message : "Couldn't check status.");
-    } finally {
-      setConnectLoading(false);
-    }
-  }
-
-  async function copyText(text: string, kind: "code" | "instructions") {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopyFeedback(kind);
-    } catch {
-      setConnectError("Couldn't copy to clipboard. You can select and copy the text manually.");
-    }
-  }
-
   async function handleAdd() {
     setAddError(null);
     if (!name.trim()) {
-      setAddError("Name is required.");
+      setAddError("Add their name — it's how the email greets them.");
+      return;
+    }
+    if (!EMAIL_PATTERN.test(email.trim())) {
+      setAddError("Add a valid email address — it's where their reminders are sent.");
       return;
     }
     setSaving(true);
     try {
-      const created = await createPerson({
+      await createPerson({
         name: name.trim(),
-        telegramUsername: telegramUsername.trim() || undefined,
+        email: email.trim() || undefined,
         phoneNumber: phoneNumber.trim() || undefined,
         relationship: relationship.trim() || undefined,
         notes: notes.trim() || undefined,
         keepFormal,
       });
       setName("");
-      setTelegramUsername("");
+      setEmail("");
       setPhoneNumber("");
       setRelationship("");
       setNotes("");
       setKeepFormal(false);
       setAdding(false);
       load();
-      // Show "how to connect" right away — no navigating away or hunting for it.
-      openConnectPanel(created.id, created);
     } catch (err) {
       setAddError(err instanceof Error ? err.message : "Couldn't add this person.");
     } finally {
@@ -177,10 +85,13 @@ export function People() {
   }
 
   async function handleRemove(person: PersonSummary) {
-    const label = person.telegramUsername ? `@${person.telegramUsername}` : "no Telegram username";
+    const unpaid =
+      person.openDebts > 0
+        ? `${person.openDebts} unpaid debt${person.openDebts === 1 ? "" : "s"} (${formatCurrency(person.totalOwed)}) and any`
+        : "Any";
     if (
       !window.confirm(
-        `Remove ${person.name} (${label})?\n\nThis does not affect any of their expenses. If a debt is still drafted for them, removal will be blocked until that debt is removed first.`
+        `Remove ${person.name}?\n\n${unpaid} other debts recorded for them, plus their reminder history, will be removed too. Your expenses stay as they are.`
       )
     ) {
       return;
@@ -190,7 +101,6 @@ export function People() {
     try {
       await removePerson(person.id);
       setPeople((prev) => prev?.filter((p) => p.id !== person.id) ?? prev);
-      if (connectId === person.id) closeConnectPanel();
     } catch (err) {
       setRemoveError(err instanceof Error ? err.message : "Couldn't remove this person.");
     } finally {
@@ -205,41 +115,61 @@ export function People() {
       </div>
 
       {adding && (
-        <div className="mb-6 space-y-4 rounded-2xl border border-border bg-card p-5">
-          <div className="grid grid-cols-2 gap-4">
-            <Field label="Name" value={name} onChange={setName} />
+        <div className="mb-6 space-y-5 rounded-2xl border border-border bg-card p-5">
+          <div>
+            <h2 className="font-display text-lg font-bold text-ink">Add a person</h2>
+            <p className="text-sm text-ink-soft">
+              When someone owes you money, the app emails them a reminder on your behalf. It needs two things
+              to send it, and a bit of context to get the tone right.
+            </p>
+          </div>
+
+          <div className="space-y-3">
+            <StepHeading number={1} title="Who are they, and where should the email go?" />
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field label="Name *" value={name} onChange={setName} placeholder="Rahul" />
+              <Field
+                label="Email *"
+                type="email"
+                value={email}
+                onChange={setEmail}
+                placeholder="rahul@gmail.com"
+              />
+            </div>
+            <EmailPreview personName={name} personEmail={email} />
+          </div>
+
+          <div className="space-y-3">
+            <StepHeading number={2} title="Add context so the reminder sounds like you" />
+            <p className="-mt-1 text-xs text-ink-faint">
+              Optional, but the AI uses this to decide how cheeky or polite each reminder should be.
+            </p>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Field label="Relationship" value={relationship} onChange={setRelationship} placeholder="Friend, roommate, professor…" />
+              <Field label="Phone number" value={phoneNumber} onChange={setPhoneNumber} placeholder="Optional — helps match UPI payments" />
+            </div>
             <Field
-              label="Telegram username (optional)"
-              value={telegramUsername}
-              onChange={setTelegramUsername}
-              placeholder="rahul123 — only needed to send them Telegram reminders"
+              label="Describe them"
+              value={notes}
+              onChange={setNotes}
+              placeholder="e.g. laid-back, jokes around a lot, always forgets to pay but means well"
             />
-          </div>
-          <div className="grid grid-cols-2 gap-4">
-            <Field label="Phone number" value={phoneNumber} onChange={setPhoneNumber} placeholder="Optional" />
-            <Field label="Relationship" value={relationship} onChange={setRelationship} placeholder="Friend, roommate…" />
-          </div>
-          <Field
-            label="Describe them (shapes the reminder's tone)"
-            value={notes}
-            onChange={setNotes}
-            placeholder="e.g. laid-back, jokes around a lot, always forgets to pay but means well"
-          />
-          <label className="flex items-start gap-2 text-sm text-ink">
-            <input
-              type="checkbox"
-              className="mt-0.5"
-              checked={keepFormal}
-              onChange={(e) => setKeepFormal(e.target.checked)}
-            />
-            <span>
-              Keep reminders restrained/formal for this person
-              <span className="block text-xs text-ink-faint">
-                Also auto-detected from Relationship (e.g. "professor", "boss") — turn this on to force it
-                regardless of what you type there.
+            <label className="flex items-start gap-2 text-sm text-ink">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={keepFormal}
+                onChange={(e) => setKeepFormal(e.target.checked)}
+              />
+              <span>
+                Keep reminders restrained/formal for this person
+                <span className="block text-xs text-ink-faint">
+                  Also auto-detected from Relationship (e.g. "professor", "boss") — turn this on to force it
+                  regardless of what you type there.
+                </span>
               </span>
-            </span>
-          </label>
+            </label>
+          </div>
           {addError && <ErrorBanner message={addError} />}
           <button
             onClick={handleAdd}
@@ -256,229 +186,59 @@ export function People() {
 
       {people && people.length === 0 && !adding && (
         <div className="rounded-2xl border border-dashed border-border p-8 text-center text-sm text-ink-soft">
-          No people added yet.
+          No people added yet. Add someone with their name and email to start sending reminders —{" "}
+          <Link to="/how-to-use" className="font-medium text-ink underline">see how it works</Link>.
         </div>
       )}
 
       <div className="grid grid-cols-1 items-start gap-3 sm:grid-cols-2">
-        {people?.map((person) => {
-          const isOpen = connectId === person.id;
-          return (
-            <div key={person.id} className="rounded-2xl border border-border bg-card p-5">
-              <div className="flex items-center justify-between gap-3">
-                <Link
-                  to={`/people/${person.id}`}
-                  className="flex flex-1 items-center justify-between gap-3 transition-colors hover:opacity-80"
-                >
-                  <div>
-                    <p className="font-medium text-ink">{person.name}</p>
-                    <p className="text-sm text-ink-faint">
-                      {person.telegramUsername ? `@${person.telegramUsername}` : "No Telegram username"} ·{" "}
-                      {person.relationship ?? "—"}
-                    </p>
-                    <p className="mt-1 text-xs">
-                      {person.telegramVerified ? (
-                        <span className="text-[var(--color-success)]">Telegram verified</span>
-                      ) : (
-                        <span className="text-ink-faint">Not verified yet</span>
-                      )}
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <p className="font-display text-lg font-bold text-ink">{formatCurrency(person.totalOwed)}</p>
-                    <p className="text-xs text-ink-faint">currently owed</p>
-                  </div>
-                </Link>
-                <div className="flex shrink-0 flex-col items-stretch gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => toggleConnectPanel(person.id)}
-                    className="rounded-full border border-border px-3 py-1.5 text-xs font-medium text-ink-soft hover:border-ink/40 hover:text-ink"
-                  >
-                    {isOpen ? "Hide connect info" : "How to connect"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleRemove(person)}
-                    disabled={removingId === person.id}
-                    className="rounded-full border border-border px-3 py-1.5 text-xs font-medium text-ink-soft hover:border-[var(--color-danger)]/40 hover:text-[var(--color-danger)] disabled:opacity-40"
-                  >
-                    {removingId === person.id ? "Removing…" : "Remove"}
-                  </button>
+        {people?.map((person) => (
+          <div key={person.id} className="rounded-2xl border border-border bg-card p-5">
+            <div className="flex items-center justify-between gap-3">
+              <Link
+                to={`/people/${person.id}`}
+                className="flex flex-1 items-center justify-between gap-3 transition-colors hover:opacity-80"
+              >
+                <div>
+                  <p className="font-medium text-ink">{person.name}</p>
+                  <p className="text-sm text-ink-faint">
+                    {person.email ?? "No email yet"} · {person.relationship ?? "—"}
+                  </p>
+                  {!person.email && (
+                    <p className="mt-1 text-xs text-ink-faint">Add an email to send them reminders</p>
+                  )}
                 </div>
+                <div className="text-right">
+                  <p className="font-display text-lg font-bold text-ink">{formatCurrency(person.totalOwed)}</p>
+                  <p className="text-xs text-ink-faint">currently owed</p>
+                </div>
+              </Link>
+              <div className="flex shrink-0 flex-col items-stretch gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleRemove(person)}
+                  disabled={removingId === person.id}
+                  className="rounded-full border border-border px-3 py-1.5 text-xs font-medium text-ink-soft hover:border-[var(--color-danger)]/40 hover:text-[var(--color-danger)] disabled:opacity-40"
+                >
+                  {removingId === person.id ? "Removing…" : "Remove"}
+                </button>
               </div>
-
-              {isOpen && (
-                <ConnectPanel
-                  detail={connectId === person.id ? connectDetail : null}
-                  loading={connectLoading}
-                  error={connectError}
-                  botUsername={botUsername}
-                  showInstructions={showInstructions}
-                  onToggleInstructions={() => setShowInstructions((v) => !v)}
-                  onCheckStatus={refreshConnectStatus}
-                  onCopyCode={(code) => copyText(code, "code")}
-                  onCopyInstructions={(text) => copyText(text, "instructions")}
-                  copyFeedback={copyFeedback}
-                />
-              )}
             </div>
-          );
-        })}
+          </div>
+        ))}
       </div>
     </div>
   );
 }
 
-function ConnectPanel({
-  detail,
-  loading,
-  error,
-  botUsername,
-  showInstructions,
-  onToggleInstructions,
-  onCheckStatus,
-  onCopyCode,
-  onCopyInstructions,
-  copyFeedback,
-}: {
-  detail: PersonDetail | null;
-  loading: boolean;
-  error: string | null;
-  botUsername: string | null;
-  showInstructions: boolean;
-  onToggleInstructions: () => void;
-  onCheckStatus: () => void;
-  onCopyCode: (code: string) => void;
-  onCopyInstructions: (text: string) => void;
-  copyFeedback: "code" | "instructions" | null;
-}) {
-  if (loading && !detail) {
-    return (
-      <div className="mt-4 rounded-xl border border-border bg-paper p-4 text-sm text-ink-faint">
-        Loading connection details…
-      </div>
-    );
-  }
-
-  if (error && !detail) {
-    return (
-      <div className="mt-4">
-        <ErrorBanner message={error} onRetry={onCheckStatus} />
-      </div>
-    );
-  }
-
-  if (!detail) return null;
-
-  const verified = detail.telegramVerified;
-  const instructionsText = buildInstructionsText(botUsername, detail.verificationCode);
-  const botLabel = botUsername ? `@${botUsername}` : null;
-  const botLink = botUsername ? `https://t.me/${botUsername}` : null;
-  const showSteps = !verified || showInstructions;
-
+function StepHeading({ number, title }: { number: number; title: string }) {
   return (
-    <div className="mt-4 space-y-4 rounded-xl border border-border bg-paper p-4">
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-sm font-semibold text-ink">
-          {verified ? (
-            <span className="text-[var(--color-success)]">Telegram connected ✓</span>
-          ) : (
-            "Telegram not connected"
-          )}
-        </p>
-        <button
-          type="button"
-          onClick={onCheckStatus}
-          disabled={loading}
-          className="rounded-full border border-border px-3 py-1 text-xs font-medium text-ink-soft hover:border-ink/40 hover:text-ink disabled:opacity-40"
-        >
-          {loading ? "Checking…" : "Check status"}
-        </button>
-      </div>
-
-      {error && <ErrorBanner message={error} />}
-
-      {verified && (
-        <button
-          type="button"
-          onClick={onToggleInstructions}
-          className="text-xs font-medium text-ink-soft underline decoration-dotted underline-offset-2 hover:no-underline"
-        >
-          {showInstructions ? "Hide instructions" : "Show instructions again"}
-        </button>
-      )}
-
-      {showSteps && (
-        <div className="space-y-4">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-ink-faint">
-              {detail.name}'s code
-            </p>
-            <div className="mt-1 flex flex-wrap items-center gap-2">
-              <code className="rounded-lg border border-border bg-card px-3 py-1.5 font-mono text-base tracking-widest text-ink">
-                {detail.verificationCode}
-              </code>
-              <button
-                type="button"
-                onClick={() => onCopyCode(detail.verificationCode)}
-                className="rounded-full border border-border px-3 py-1.5 text-xs font-medium text-ink-soft hover:border-ink/40 hover:text-ink"
-              >
-                {copyFeedback === "code" ? "Copied" : "Copy code"}
-              </button>
-            </div>
-          </div>
-
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-ink-faint">What you do</p>
-            <ol className="mt-1 list-decimal space-y-1 pl-5 text-sm text-ink-soft">
-              <li>Add {detail.name}'s name and relationship, and save (already done).</li>
-              <li>Send them the code or the instructions below, any way you like.</li>
-              <li>Once they say they've sent the code, come back here and click "Check status".</li>
-            </ol>
-          </div>
-
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-ink-faint">What they do</p>
-            <ol className="mt-1 list-decimal space-y-1 pl-5 text-sm text-ink-soft">
-              <li>Open Telegram.</li>
-              <li>
-                {botLabel
-                  ? `Search for ${botLabel} (or open it directly below) and press Start.`
-                  : "Search for this app's Telegram bot and press Start. (Its username isn't available right now; check that Telegram is configured.)"}
-              </li>
-              <li>Send the code {detail.verificationCode} to the bot.</li>
-              <li>Wait for the bot to confirm they're connected.</li>
-            </ol>
-          </div>
-
-          {botLink && (
-            <a
-              href={botLink}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-block rounded-full border border-border px-3 py-1.5 text-xs font-medium text-ink-soft hover:border-ink/40 hover:text-ink"
-            >
-              Open bot in Telegram
-            </a>
-          )}
-
-          <div>
-            <button
-              type="button"
-              onClick={() => onCopyInstructions(instructionsText)}
-              className="rounded-full bg-ink px-4 py-2 text-xs font-semibold text-paper"
-            >
-              {copyFeedback === "instructions" ? "Copied" : "Copy instructions"}
-            </button>
-          </div>
-
-          <p className="text-xs text-ink-faint">
-            This code works whether or not {detail.name} has a public Telegram username.
-          </p>
-        </div>
-      )}
-    </div>
+    <p className="flex items-center gap-2 text-sm font-semibold text-ink">
+      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-ink text-xs text-paper">
+        {number}
+      </span>
+      {title}
+    </p>
   );
 }
 
@@ -487,16 +247,19 @@ function Field({
   value,
   onChange,
   placeholder,
+  type = "text",
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
+  type?: string;
 }) {
   return (
     <label className="block">
       <span className="mb-1 block text-sm font-medium text-ink">{label}</span>
       <input
+        type={type}
         value={value}
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}

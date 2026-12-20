@@ -1,7 +1,7 @@
 /**
  * Profile Agent ("Store Agent") — the addressable interface debtCollectorAgent
  * (Main Agent) calls for everything about a person's identity: creating,
- * finding, listing, editing, and checking Telegram-verification status.
+ * finding, listing, editing, and checking whether they have an email address.
  * Delegates to skills/profileSkill.ts for the actual database work.
  */
 
@@ -40,13 +40,13 @@ export function listPeople(userId: number): Promise<PersonWithStats[]> {
 export function editPerson(
   userId: number,
   id: number,
-  patch: Partial<{ name: string; relationship: string | null; notes: string | null; phoneNumber: string | null }>
+  patch: Partial<{ name: string; relationship: string | null; notes: string | null; phoneNumber: string | null; email: string | null }>
 ): Promise<Person | undefined> {
   return profileSkill.editPerson(userId, id, patch);
 }
 
-export function isTelegramVerified(person: Person): boolean {
-  return profileSkill.isTelegramVerified(person);
+export function hasEmail(person: Person): boolean {
+  return profileSkill.hasEmail(person);
 }
 
 export function removePerson(userId: number, id: number): Promise<boolean> {

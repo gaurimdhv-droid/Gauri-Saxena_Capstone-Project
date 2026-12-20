@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { UPLOADS_DIR } from "../paths.js";
 import { isGroqConfigured } from "../ai/groqClient.js";
-import { getBotUsername } from "../telegram/rawApi.js";
+import { isEmailConfigured } from "../tools/sendEmail.js";
 import { findProjectRoot } from "../paths.js";
 import { ensureDatabaseReady } from "../database/database.js";
 import { authRouter } from "./routes/auth.js";
@@ -13,7 +13,6 @@ import { expensesRouter } from "./routes/expenses.js";
 import { debtsRouter } from "./routes/debts.js";
 import { remindersRouter } from "./routes/reminders.js";
 import { dashboardRouter } from "./routes/dashboard.js";
-import { gmailRouter, isGmailConfigured } from "./routes/gmail.js";
 import { getReminderIntervalMinutes } from "../reminders/schedulerConfig.js";
 import { requireAuth } from "./middleware/requireAuth.js";
 
@@ -42,16 +41,11 @@ export function createApp(): express.Express {
     res.json({
       database,
       aiConfigured: isGroqConfigured(),
-      telegramConfigured: Boolean(process.env.TELEGRAM_BOT_TOKEN),
-      gmailConfigured: isGmailConfigured(),
+      emailConfigured: isEmailConfigured(),
       // Single source of truth: backend/reminders/schedulerConfig.ts. The frontend's "Automatic
       // reminders: every N minutes" text (DebtDetail.tsx) reads N from here rather than a
       // hardcoded copy, so changing the real cadence is still a one-line backend change.
       reminderIntervalMinutes: getReminderIntervalMinutes(),
-      // The bot's real @username, fetched from Telegram's getMe and cached in memory (see
-      // backend/telegram/rawApi.ts) — null if Telegram isn't configured or the call fails. Lets the
-      // People page build a real "search @BotUsername" instruction instead of a guessed one.
-      botUsername: await getBotUsername(),
     });
   });
 
@@ -61,7 +55,6 @@ export function createApp(): express.Express {
   app.use("/api/debts", requireAuth, debtsRouter);
   app.use("/api/reminders", requireAuth, remindersRouter);
   app.use("/api/dashboard", requireAuth, dashboardRouter);
-  app.use("/api/gmail", requireAuth, gmailRouter);
 
   // On Vercel the frontend is served by Vercel's static hosting, so this block is skipped there
   // (the dist folder isn't part of the function bundle).

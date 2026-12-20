@@ -1,13 +1,14 @@
 export class ApiError extends Error {
   status: number;
   aiNotConfigured: boolean;
-  notVerified: boolean;
+  /** The debt's person has no email address saved, so a reminder can't be sent yet. */
+  noEmail: boolean;
 
-  constructor(status: number, message: string, aiNotConfigured = false, notVerified = false) {
+  constructor(status: number, message: string, aiNotConfigured = false, noEmail = false) {
     super(message);
     this.status = status;
     this.aiNotConfigured = aiNotConfigured;
-    this.notVerified = notVerified;
+    this.noEmail = noEmail;
   }
 }
 
@@ -37,7 +38,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       res.status,
       message,
       Boolean((data as { aiNotConfigured?: boolean } | null)?.aiNotConfigured),
-      Boolean((data as { notVerified?: boolean } | null)?.notVerified)
+      Boolean((data as { noEmail?: boolean } | null)?.noEmail)
     );
   }
 
@@ -51,13 +52,19 @@ const json = (body: unknown) => JSON.stringify(body);
 export interface AuthedUser {
   id: number;
   name: string | null;
+  /** The user's own email — replies to their reminder emails go here. */
+  email: string | null;
   /** e.g. "AB3D-9F2K" — the only way back into this account from a browser/device with no session
    * cookie. Shown once at signup and persistently in Settings. */
   recoveryCode: string;
 }
 
-export const login = (name: string) =>
-  request<AuthedUser>("/auth/login", { method: "POST", body: json({ name }) });
+export const login = (name: string, email: string) =>
+  request<AuthedUser>("/auth/login", { method: "POST", body: json({ name, email }) });
+
+/** Sets (or clears, with "") your own email — the Reply-To on your reminders. */
+export const updateMyEmail = (email: string) =>
+  request<AuthedUser>("/auth/me", { method: "PATCH", body: json({ email }) });
 
 export const recoverAccount = (code: string) =>
   request<AuthedUser>("/auth/login/recover", { method: "POST", body: json({ code }) });
@@ -70,87 +77,25 @@ export const getCurrentUser = () => request<AuthedUser>("/auth/me");
 
 export interface HealthStatus {
   aiConfigured: boolean;
-  telegramConfigured: boolean;
-  gmailConfigured: boolean;
+  emailConfigured: boolean;
   /** Minutes between automatic follow-up reminders once a debt's first reminder has been sent — see backend/reminders/schedulerConfig.ts. */
   reminderIntervalMinutes: number;
-  /** The bot's real @username (no leading @), fetched from Telegram's getMe and cached server-side. Null if Telegram isn't configured or the lookup failed. */
-  botUsername: string | null;
 }
 
 export const getHealth = () => request<HealthStatus>("/health");
-
-// ---- Gmail -----------------------------------------------------------------
-
-export interface GmailStatus {
-  connected: boolean;
-  emailAddress?: string;
-  connectedAt?: string;
-}
-
-export const getGmailStatus = () => request<GmailStatus>("/gmail/status");
-
-export const disconnectGmail = () => request<{ connected: false }>("/gmail/disconnect", { method: "POST" });
 
 // ---- People -----------------------------------------------------------------
 
 export interface PersonSummary {
   id: number;
   name: string;
-  telegramUsername: string | null;
+  email: string | null;
   relationship: string | null;
   phoneNumber: string | null;
-  telegramVerified: boolean;
   totalOwed: number;
   openDebts: number;
   keepFormal: boolean;
 }
-
-// ---- Gmail Sync (per-debt) --------------------------------------------------
-
-/** The three real outcomes of a completed Gmail Sync check — what's persisted on a debt and shown
- * again as "Last checked: <time>" without re-syncing. Distinct from the sync-attempt-level statuses
- * below (GMAIL_NOT_CONNECTED / GMAIL_PERMISSION_REQUIRED / SYNC_ERROR), which are never persisted. */
-export type GmailSyncMatchStatus = "PAYMENT_FOUND" | "POSSIBLE_PAYMENT" | "NO_PAYMENT_FOUND";
-
-export type GmailSyncResponseStatus =
-  | GmailSyncMatchStatus
-  | "GMAIL_NOT_CONNECTED"
-  | "GMAIL_PERMISSION_REQUIRED"
-  | "SYNC_ERROR";
-
-/** The persisted last-check summary nested on a debt/expense-debt/person-debt payload — null until
- * "Sync" has been used at least once on that debt. */
-export interface GmailSyncSummary {
-  status: GmailSyncMatchStatus;
-  checkedAt: string | null;
-  confidence: number | null;
-  emailId: string | null;
-  emailDate: string | null;
-  sender: string | null;
-  subject: string | null;
-  reason: string | null;
-}
-
-/** The live response of a single POST /debts/:id/sync call — always 200, `status` carries every
- * outcome (see backend/api/routes/debts.ts's /:id/sync). */
-export interface GmailSyncResult {
-  status: GmailSyncResponseStatus;
-  /** The debt's status after this sync — "PAID" when a payment email matched on name + date + exact
-   * amount (the backend marks it paid in the same request), otherwise unchanged. */
-  debtStatus?: "PAID" | "UNPAID";
-  paidAt?: string | null;
-  checkedAt?: string | null;
-  confidence?: number | null;
-  emailId?: string | null;
-  emailDate?: string | null;
-  sender?: string | null;
-  subject?: string | null;
-  reason?: string | null;
-}
-
-export const syncDebtWithGmail = (debtId: number) =>
-  request<GmailSyncResult>(`/debts/${debtId}/sync`, { method: "POST" });
 
 export interface PersonDebtSummary {
   id: number;
@@ -161,7 +106,6 @@ export interface PersonDebtSummary {
   paidAt: string | null;
   merchant: string | null;
   category: string | null;
-  gmailSync: GmailSyncSummary | null;
 }
 
 export interface ReminderSummary {
@@ -174,19 +118,16 @@ export interface ReminderSummary {
   status: "SENT" | "FAILED";
   createdAt: string;
   sentAt: string | null;
-  telegramMessageId: string | null;
+  messageId: string | null;
 }
 
 export interface PersonDetail {
   id: number;
   name: string;
-  telegramUsername: string | null;
+  email: string | null;
   relationship: string | null;
   notes: string | null;
   phoneNumber: string | null;
-  telegramVerified: boolean;
-  telegramChatId: string | null;
-  verificationCode: string;
   debts: PersonDebtSummary[];
   reminders: ReminderSummary[];
   keepFormal: boolean;
@@ -198,7 +139,7 @@ export const getPerson = (id: number) => request<PersonDetail>(`/people/${id}`);
 
 export const createPerson = (input: {
   name: string;
-  telegramUsername?: string;
+  email?: string;
   relationship?: string;
   notes?: string;
   phoneNumber?: string;
@@ -207,11 +148,12 @@ export const createPerson = (input: {
 
 export const updatePerson = (
   id: number,
-  patch: Partial<{ name: string; relationship: string; notes: string; phoneNumber: string; keepFormal: boolean }>
+  patch: Partial<{ name: string; email: string; relationship: string; notes: string; phoneNumber: string; keepFormal: boolean }>
 ) => request<PersonDetail>(`/people/${id}`, { method: "PATCH", body: json(patch) });
 
 /** Removes this person only — never their expenses. */
-export const removePerson = (id: number) => request<void>(`/people/${id}`, { method: "DELETE" });
+/** Removes the person along with any debts recorded for them. Shared expenses are never touched. */
+export const removePerson = (id: number) => request<void>(`/people/${id}?withDebts=true`, { method: "DELETE" });
 
 // ---- Expenses -----------------------------------------------------------------
 
@@ -289,7 +231,6 @@ export interface ExpenseDebtDetail {
   createdAt: string;
   paidAt: string | null;
   reminders: ReminderSummary[];
-  gmailSync: GmailSyncSummary | null;
 }
 
 export const getExpense = (id: number) => request<Expense & { debts: ExpenseDebtDetail[] }>(`/expenses/${id}`);
@@ -324,7 +265,6 @@ export interface DebtSummary {
   additionalContext: string | null;
   desiredAction: string | null;
   selectedItems: Array<{ name: string; amount: number }> | null;
-  gmailSync: GmailSyncSummary | null;
 }
 
 export const createDebt = (input: {
@@ -346,7 +286,7 @@ export const generateMessage = (debtId: number, input: { tone?: string; regenera
 export const editMessage = (debtId: number, message: string) =>
   request<DebtSummary>(`/debts/${debtId}/message`, { method: "PATCH", body: json({ message }) });
 
-export const sendDebtViaTelegram = (debtId: number) =>
+export const sendDebtByEmail = (debtId: number) =>
   request<{ success: boolean; note: string }>(`/debts/${debtId}/send`, { method: "POST" });
 
 export const markDebtPaid = (debtId: number) => request<DebtSummary>(`/debts/${debtId}/paid`, { method: "POST" });

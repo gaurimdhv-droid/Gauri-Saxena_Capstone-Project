@@ -1,14 +1,10 @@
 import { Router } from "express";
-import { randomUUID } from "node:crypto";
 import { extname } from "node:path";
-import { put, del } from "@vercel/blob";
 import * as agent from "../../../agent/debtCollectorAgent.js";
 import * as debtSkill from "../../../skills/debtSkill.js";
 import * as profileSkill from "../../../skills/profileSkill.js";
 import * as reminderSkill from "../../../skills/reminderSkill.js";
-import { isGroqConfigured } from "../../ai/groqClient.js";
-import { AiNotConfiguredError, AiRequestError } from "../../ai/types.js";
-import { uploadImage, uploadPathToUrl } from "../uploads.js";
+import { deleteReceiptImage, saveReceiptImage, uploadImage, uploadPathToUrl } from "../uploads.js";
 import type { Expense, ExpenseDebt } from "../../database/database.js";
 import type { AuthedRequest } from "../middleware/requireAuth.js";
 
@@ -86,7 +82,7 @@ expensesRouter.post("/extract", (req, res) => {
   uploadImage.single("image")(req, res, async (uploadError) => {
     if (uploadError) {
       debugLog("multer/upload rejected the request:", uploadError.message);
-      res.status(400).json({ error: uploadError.message || "Couldn't read that image. Try another photo." });
+      res.status(400).json({ error: uploadError.message || "That file couldn't be uploaded. Try a JPG or PNG photo." });
       return;
     }
     if (!req.file) {
@@ -95,14 +91,6 @@ expensesRouter.post("/extract", (req, res) => {
       return;
     }
     debugLog(`upload received: originalname=${req.file.originalname}, mimetype=${req.file.mimetype}, size=${req.file.size} bytes`);
-
-    if (!isGroqConfigured()) {
-      res.status(503).json({
-        error: "GROQ_API_KEY is not configured. Add it to your .env file to enable image reading.",
-        aiNotConfigured: true,
-      });
-      return;
-    }
 
     try {
       const imageBuffer = req.file.buffer;
@@ -113,25 +101,14 @@ expensesRouter.post("/extract", (req, res) => {
       debugLog(`extraction done via ${method}, extractionFailed=${Boolean(extractionFailed)}, items=${extraction.lineItems.length}`);
 
       // Stored only after a successful read, so a failed extraction doesn't leave an orphan file.
-      const blob = await put(`receipts/${randomUUID()}${ext}`, imageBuffer, {
-        access: "public",
-        contentType: mediaType,
-      });
+      const imagePath = await saveReceiptImage(imageBuffer, ext, mediaType);
 
-      const expense = await agent.createImageExpense(userId, { extraction, method, imagePath: blob.url });
+      const expense = await agent.createImageExpense(userId, { extraction, method, imagePath });
       res.status(201).json(toExpensePayload(expense, { extractionMethod: method, extractionFailed }));
     } catch (error) {
-      if (error instanceof AiNotConfiguredError) {
-        res.status(503).json({ error: error.message, aiNotConfigured: true });
-        return;
-      }
-      if (error instanceof AiRequestError) {
-        console.error("Expense image reading failed:", error.message);
-        res.status(502).json({ error: `Couldn't read that image: ${error.message}` });
-        return;
-      }
-      console.error("Expense image reading failed:", error);
-      res.status(500).json({ error: "Couldn't read that image. Try another photo." });
+      // Reading never throws (see readExpenseFromImage) — this is saving the photo or the expense.
+      console.error("Saving the uploaded expense failed:", error);
+      res.status(500).json({ error: "Couldn't save that photo. Try again, or enter the expense manually." });
     }
   });
 });
@@ -148,25 +125,6 @@ expensesRouter.get("/", async (req, res) => {
  * instead of navigating anywhere): amount, paid/unpaid status, the generated reminder message, and
  * the full send history all live here, one level down from the expense they belong to.
  */
-/** Shared shape for the persisted result of the last Gmail Sync check on this debt (if any) — see
- * backend/gmail/debtSync.ts and updateDebtGmailSync in database.ts. Null until "Sync" has been used
- * at least once on this debt. Same shape as backend/api/routes/debts.ts's own local copy — kept
- * duplicated (not shared) since every payload-shaping helper in this codebase's route files is
- * already local to its own file. */
-function toGmailSyncPayload(debt: ExpenseDebt) {
-  if (!debt.gmail_sync_status) return null;
-  return {
-    status: debt.gmail_sync_status,
-    checkedAt: debt.gmail_sync_checked_at,
-    confidence: debt.gmail_sync_confidence,
-    emailId: debt.gmail_sync_email_id,
-    emailDate: debt.gmail_sync_email_date,
-    sender: debt.gmail_sync_sender,
-    subject: debt.gmail_sync_subject,
-    reason: debt.gmail_sync_reason,
-  };
-}
-
 async function toExpenseDebtDetail(userId: number, debt: ExpenseDebt) {
   const [person, reminders] = await Promise.all([
     profileSkill.findPersonById(userId, debt.person_id),
@@ -184,7 +142,6 @@ async function toExpenseDebtDetail(userId: number, debt: ExpenseDebt) {
     messageEdited: Boolean(debt.message_edited),
     createdAt: debt.created_at,
     paidAt: debt.paid_at,
-    gmailSync: toGmailSyncPayload(debt),
     // reminderSkill.historyForDebt returns raw DB rows (snake_case) — mapped to match the same
     // camelCase shape GET /reminders already returns, which the frontend's ReminderSummary expects.
     reminders: reminders.map((r) => ({
@@ -197,7 +154,7 @@ async function toExpenseDebtDetail(userId: number, debt: ExpenseDebt) {
       status: r.status,
       createdAt: r.created_at,
       sentAt: r.sent_at,
-      telegramMessageId: r.telegram_message_id,
+      messageId: r.telegram_message_id,
     })),
   };
 }
@@ -284,6 +241,6 @@ expensesRouter.delete("/:id", async (req, res) => {
     return;
   }
   // Only Blob URLs can be deleted; older local "/uploads/..." paths are ignored.
-  if (removed.imagePath?.startsWith("http")) await del(removed.imagePath).catch(() => {});
+  if (removed.imagePath) await deleteReceiptImage(removed.imagePath);
   res.status(204).end();
 });

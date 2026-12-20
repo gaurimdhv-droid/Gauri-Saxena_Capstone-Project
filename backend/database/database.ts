@@ -36,7 +36,7 @@ function getPool(): Pool {
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) {
     throw new Error(
-      "DATABASE_URL is not set. Set it to a Postgres connection string (see .env.example)."
+      "DATABASE_URL is not set. Set it to a Postgres connection string in the project's .env file."
     );
   }
   // Railway's internal Postgres URL isn't behind a proxy that needs SSL, but its public/external
@@ -240,6 +240,9 @@ function ensureSchema(): Promise<void> {
     // regardless of what `relationship` says or how an automatic reminder would otherwise escalate.
     // Defaults to 0 (not set) so existing rows fall back to relationship-keyword auto-detection.
     await db.query(`ALTER TABLE people ADD COLUMN IF NOT EXISTS keep_formal INTEGER NOT NULL DEFAULT 0`);
+    // Where reminders are emailed (via Resend — see backend/tools/sendEmail.ts). Replaces Telegram
+    // as the delivery channel; the old telegram_* columns are kept so no saved contact data is lost.
+    await db.query(`ALTER TABLE people ADD COLUMN IF NOT EXISTS email TEXT`);
 
     // How much of the expense this debt covers, plus optional context the user
     // supplies when creating it — both feed the AI reminder's social context.
@@ -260,6 +263,8 @@ function ensureSchema(): Promise<void> {
     await db.query(`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS discount DOUBLE PRECISION`);
     await db.query(`ALTER TABLE expenses ADD COLUMN IF NOT EXISTS extraction_confidence DOUBLE PRECISION`);
 
+    // Retired Gmail integration — these columns/tables are no longer read or written, but are left in
+    // place so existing databases keep their data. Original notes follow.
     // Gmail connection (OAuth), one per app-user. Only the refresh token is persisted, and always
     // encrypted (see backend/lib/credentialCrypto.ts); the short-lived access token is re-derived
     // from it on demand and never stored. "Connected" is derived from gmail_refresh_token IS NOT
@@ -277,6 +282,9 @@ function ensureSchema(): Promise<void> {
     // personalize the dashboard greeting. telegram_username on this table is unrelated to it: it's
     // a leftover internal account key, never shown to the user or collected from them anymore.
     await db.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS name TEXT`);
+    // The app-user's own email — set as the Reply-To on every reminder they send (see
+    // skills/emailSkill.ts), so when a friend replies it lands in this user's own inbox.
+    await db.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT`);
 
     // Tracks which Gmail messages the background payment scanner has already looked at (matched
     // or not), so the same email is never reclassified every tick — Gmail's own search syntax only
@@ -476,6 +484,7 @@ export interface Person {
   verification_code: string;
   created_at: string;
   keep_formal: number;
+  email: string | null;
 }
 
 export interface PersonWithStats extends Person {
@@ -488,6 +497,7 @@ export async function createPerson(
   input: {
     name: string;
     telegramUsername?: string;
+    email?: string;
     relationship?: string;
     notes?: string;
     phoneNumber?: string;
@@ -504,8 +514,8 @@ export async function createPerson(
   for (let attempt = 1; attempt <= MAX_CODE_GENERATION_ATTEMPTS; attempt++) {
     try {
       const { rows } = await database.query<{ id: number }>(
-        `INSERT INTO people (user_id, name, telegram_username, relationship, notes, phone_number, telegram_verified, verification_code, created_at, keep_formal)
-         VALUES ($1, $2, $3, $4, $5, $6, 0, $7, $8, $9) RETURNING id`,
+        `INSERT INTO people (user_id, name, telegram_username, relationship, notes, phone_number, telegram_verified, verification_code, created_at, keep_formal, email)
+         VALUES ($1, $2, $3, $4, $5, $6, 0, $7, $8, $9, $10) RETURNING id`,
         [
           userId,
           input.name,
@@ -516,6 +526,7 @@ export async function createPerson(
           generateVerificationCode(),
           created_at,
           input.keepFormal ? 1 : 0,
+          input.email?.trim() || null,
         ]
       );
       return (await getPerson(userId, rows[0].id))!;
@@ -540,6 +551,7 @@ export async function updatePerson(
     relationship: string | null;
     notes: string | null;
     phoneNumber: string | null;
+    email: string | null;
     keepFormal: boolean;
   }>
 ): Promise<Person | undefined> {
@@ -552,11 +564,12 @@ export async function updatePerson(
     notes: patch.notes !== undefined ? patch.notes : current.notes,
     phone_number: patch.phoneNumber !== undefined ? patch.phoneNumber : current.phone_number,
     keep_formal: patch.keepFormal !== undefined ? (patch.keepFormal ? 1 : 0) : current.keep_formal,
+    email: patch.email !== undefined ? patch.email?.trim() || null : current.email,
   };
   await database.query(
-    `UPDATE people SET name = $1, relationship = $2, notes = $3, phone_number = $4, keep_formal = $5
-     WHERE id = $6 AND user_id = $7`,
-    [next.name, next.relationship, next.notes, next.phone_number, next.keep_formal, id, userId]
+    `UPDATE people SET name = $1, relationship = $2, notes = $3, phone_number = $4, keep_formal = $5, email = $6
+     WHERE id = $7 AND user_id = $8`,
+    [next.name, next.relationship, next.notes, next.phone_number, next.keep_formal, next.email, id, userId]
   );
   return getPerson(userId, id);
 }
@@ -622,65 +635,6 @@ export async function listPeopleWithStats(userId: number): Promise<PersonWithSta
     [userId]
   );
   return rows;
-}
-
-/**
- * Marks a person's Telegram identity as verified because the poller just saw a real incoming
- * message from this exact username — the only honest proof available via the Bot API (it can't
- * look up an arbitrary username itself). Deliberately global (not scoped by user_id): if two
- * different app-users each have this same real person as a contact, an incoming message from them
- * should verify *both* app-users' entries, since it's genuinely the same Telegram account reaching
- * out — matching the same reasoning as the code-based verification path below.
- */
-export async function verifyPersonTelegram(
-  telegramUsername: string,
-  chatId: string | number,
-  telegramUserId: string | number
-): Promise<void> {
-  const database = await getDb();
-  const username = normalizeUsername(telegramUsername);
-  await database.query(
-    `UPDATE people SET telegram_chat_id = $1, telegram_user_id = $2, telegram_verified = 1
-     WHERE telegram_username = $3`,
-    [String(chatId), String(telegramUserId), username]
-  );
-}
-
-export async function getPersonByVerificationCode(code: string): Promise<Person | undefined> {
-  const database = await getDb();
-  const { rows } = await database.query<Person>(`SELECT * FROM people WHERE verification_code = $1`, [
-    code.trim().toUpperCase(),
-  ]);
-  return rows[0];
-}
-
-/** Global by-id lookup, deliberately not scoped by user — for the two Telegram-triggered paths
- * above that only learn which tenant owns a person *after* finding them (by code or by username),
- * not before. Every other caller in this codebase goes through the user-scoped `getPerson`. */
-async function getPersonByIdUnscoped(id: number): Promise<Person | undefined> {
-  const database = await getDb();
-  const { rows } = await database.query<Person>(`SELECT * FROM people WHERE id = $1`, [id]);
-  return rows[0];
-}
-
-/**
- * Verifies a person by the one-time code they sent the bot, rather than by
- * username — the only option for a Telegram account with no public
- * @username set, which the Bot API otherwise gives no way to identify.
- */
-export async function verifyPersonByCode(
-  code: string,
-  chatId: string | number,
-  telegramUserId: string | number
-): Promise<Person | undefined> {
-  const database = await getDb();
-  const person = await getPersonByVerificationCode(code);
-  if (!person) return undefined;
-  await database.query(
-    `UPDATE people SET telegram_chat_id = $1, telegram_user_id = $2, telegram_verified = 1 WHERE id = $3`,
-    [String(chatId), String(telegramUserId), person.id]
-  );
-  return getPersonByIdUnscoped(person.id);
 }
 
 // ---------------------------------------------------------------------------
@@ -913,19 +867,8 @@ export interface ExpenseDebt {
   selected_items_json: string | null;
   created_at: string;
   paid_at: string | null;
-  /** Latest (and only ever "latest") result of a user-initiated Gmail Sync check — see
-   * updateDebtGmailSync below. Null until the "Sync" button has been used at least once. */
-  gmail_sync_status: DebtGmailSyncStatus | null;
-  gmail_sync_checked_at: string | null;
-  gmail_sync_confidence: number | null;
-  gmail_sync_email_id: string | null;
-  gmail_sync_email_date: string | null;
-  gmail_sync_sender: string | null;
-  gmail_sync_subject: string | null;
-  gmail_sync_reason: string | null;
 }
 
-export type DebtGmailSyncStatus = "PAYMENT_FOUND" | "POSSIBLE_PAYMENT" | "NO_PAYMENT_FOUND";
 
 export async function createExpenseDebt(
   userId: number,
@@ -1044,64 +987,6 @@ export async function setDebtStatus(
 }
 
 /**
- * Persists the single latest result of a user-initiated Gmail Sync check (see
- * backend/gmail/debtSync.ts) — overwrites whatever was stored before, since only the most recent
- * check is ever shown ("Last checked: <time>" + "Sync again"). Only called for a real, completed
- * check (PAYMENT_FOUND / POSSIBLE_PAYMENT / NO_PAYMENT_FOUND); GMAIL_NOT_CONNECTED /
- * GMAIL_PERMISSION_REQUIRED / SYNC_ERROR never reach here, so a transient failure never clobbers a
- * previously-stored real result. Never stores a full email body — just enough to show the user
- * which email it was and why (see the ALTER TABLE comments in ensureSchema).
- */
-export async function updateDebtGmailSync(
-  userId: number,
-  id: number,
-  patch: {
-    status: DebtGmailSyncStatus;
-    confidence: number | null;
-    emailId: string | null;
-    emailDate: string | null;
-    sender: string | null;
-    subject: string | null;
-    reason: string | null;
-  }
-): Promise<ExpenseDebt | undefined> {
-  const database = await getDb();
-  await database.query(
-    `UPDATE expense_debts
-       SET gmail_sync_status = $1, gmail_sync_checked_at = $2, gmail_sync_confidence = $3,
-           gmail_sync_email_id = $4, gmail_sync_email_date = $5, gmail_sync_sender = $6,
-           gmail_sync_subject = $7, gmail_sync_reason = $8
-     WHERE id = $9 AND user_id = $10`,
-    [
-      patch.status,
-      new Date().toISOString(),
-      patch.confidence,
-      patch.emailId,
-      patch.emailDate,
-      patch.sender,
-      patch.subject,
-      patch.reason,
-      id,
-      userId,
-    ]
-  );
-  return getExpenseDebt(userId, id);
-}
-
-/** True if this Gmail message was already the matched evidence that marked a *different* debt paid —
- * so one payment email can never settle two debts (see backend/gmail/debtSync.ts). */
-export async function isGmailEmailMatchedToOtherDebt(userId: number, emailId: string, debtId: number): Promise<boolean> {
-  const database = await getDb();
-  const { rows } = await database.query(
-    `SELECT 1 FROM expense_debts
-     WHERE user_id = $1 AND gmail_sync_email_id = $2 AND gmail_sync_status = 'PAYMENT_FOUND' AND id <> $3
-     LIMIT 1`,
-    [userId, emailId, debtId]
-  );
-  return rows.length > 0;
-}
-
-/**
  * Deletes one debt ("send request") and only that debt — its own send-history rows in
  * `reminders`, and the `expense_debts` row itself. Never touches `people` or `expenses`; the
  * person and the underlying expense this debt was drafted against are always left exactly as
@@ -1168,6 +1053,7 @@ export interface Reminder {
   status: ReminderStatus;
   created_at: string;
   sent_at: string | null;
+  /** Resend's email id for this send. The column name predates the switch from Telegram to email. */
   telegram_message_id: string | null;
 }
 
@@ -1179,7 +1065,7 @@ export async function recordReminder(
     message: string;
     tone: string | null;
     status: ReminderStatus;
-    telegramMessageId?: string | number | null;
+    messageId?: string | null;
   }
 ): Promise<Reminder> {
   const database = await getDb();
@@ -1196,7 +1082,7 @@ export async function recordReminder(
       input.status,
       created_at,
       input.status === "SENT" ? created_at : null,
-      input.telegramMessageId != null ? String(input.telegramMessageId) : null,
+      input.messageId ?? null,
     ]
   );
   return rows[0];
@@ -1254,34 +1140,6 @@ export async function getRemindersForPerson(userId: number, personId: number): P
 }
 
 // ---------------------------------------------------------------------------
-// Telegram contact cache — populated by the poller from real incoming
-// messages, since the Bot API can only send to a numeric chat_id, never a
-// bare username. Kept alongside `people.telegram_*` (which is the source of
-// truth for verification); this is a lower-level cache the poller also uses.
-// ---------------------------------------------------------------------------
-
-export async function upsertTelegramContact(username: string, chatId: string | number): Promise<void> {
-  const database = await getDb();
-  const normalized = normalizeUsername(username);
-  await database.query(
-    `INSERT INTO telegram_contacts (telegram_username, chat_id, last_seen_at)
-     VALUES ($1, $2, $3)
-     ON CONFLICT (telegram_username) DO UPDATE SET chat_id = EXCLUDED.chat_id, last_seen_at = EXCLUDED.last_seen_at`,
-    [normalized, String(chatId), new Date().toISOString()]
-  );
-}
-
-export async function getChatIdForUsername(username: string): Promise<string | undefined> {
-  const database = await getDb();
-  const normalized = normalizeUsername(username);
-  const { rows } = await database.query<{ chat_id: string }>(
-    `SELECT chat_id FROM telegram_contacts WHERE telegram_username = $1`,
-    [normalized]
-  );
-  return rows[0]?.chat_id;
-}
-
-// ---------------------------------------------------------------------------
 // Users (local-dev "login" — see backend/api/routes/auth.ts)
 // ---------------------------------------------------------------------------
 
@@ -1289,11 +1147,9 @@ export interface UserRecord {
   id: number;
   telegram_username: string;
   name: string | null;
+  email: string | null;
   created_at: string;
   last_login_at: string;
-  gmail_email: string | null;
-  gmail_refresh_token: string | null;
-  gmail_connected_at: string | null;
   google_api_key: string | null;
 }
 
@@ -1304,7 +1160,7 @@ export interface UserRecord {
  * which links to each *contact* (a `people` row) separately once they message it; it exists only so
  * this same account can be recovered later from a browser/device with no session cookie (see
  * recoverAccount() and formatRecoveryCode()). */
-export async function createUser(name: string): Promise<UserRecord> {
+export async function createUser(name: string, email: string | null = null): Promise<UserRecord> {
   const database = await getDb();
   const now = new Date().toISOString();
 
@@ -1312,10 +1168,10 @@ export async function createUser(name: string): Promise<UserRecord> {
   for (let attempt = 1; attempt <= MAX_CODE_GENERATION_ATTEMPTS; attempt++) {
     try {
       const { rows } = await database.query<{ id: number }>(
-        `INSERT INTO users (telegram_username, name, created_at, last_login_at)
-         VALUES ($1, $2, $3, $3)
+        `INSERT INTO users (telegram_username, name, email, created_at, last_login_at)
+         VALUES ($1, $2, $3, $4, $4)
          RETURNING id`,
-        [generateRecoveryCode(), name, now]
+        [generateRecoveryCode(), name, email, now]
       );
       id = rows[0].id;
       break;
@@ -1349,90 +1205,17 @@ export async function recoverAccount(code: string): Promise<UserRecord | undefin
   return rows[0];
 }
 
+/** Sets (or clears, with null) the app-user's own email — the Reply-To on their reminders. */
+export async function updateUserEmail(id: number, email: string | null): Promise<UserRecord | undefined> {
+  const database = await getDb();
+  await database.query(`UPDATE users SET email = $1 WHERE id = $2`, [email, id]);
+  return getUserById(id);
+}
+
 export async function getUserById(id: number): Promise<UserRecord | undefined> {
   const database = await getDb();
   const { rows } = await database.query<UserRecord>(`SELECT * FROM users WHERE id = $1`, [id]);
   return rows[0];
-}
-
-/** Names the app-user who actually owns this specific `person` row, for the bot's "you're now
- * connected to @X's expense tracker" reply — replaces the old getPrimaryUser() (which just grabbed
- * the first-ever registered user, back when there was only ever one). */
-export async function getOwnerOfPerson(personId: number): Promise<UserRecord | undefined> {
-  const database = await getDb();
-  const { rows } = await database.query<UserRecord>(
-    `SELECT u.* FROM users u JOIN people p ON p.user_id = u.id WHERE p.id = $1`,
-    [personId]
-  );
-  return rows[0];
-}
-
-/** Stores (or overwrites) a user's Gmail connection. `encryptedRefreshToken` must already be
- * encrypted (see backend/lib/credentialCrypto.ts) — this function never sees a plaintext token. */
-export async function saveGmailConnection(
-  userId: number,
-  input: { email: string; encryptedRefreshToken: string }
-): Promise<void> {
-  const database = await getDb();
-  await database.query(
-    `UPDATE users SET gmail_email = $1, gmail_refresh_token = $2, gmail_connected_at = $3 WHERE id = $4`,
-    [input.email, input.encryptedRefreshToken, new Date().toISOString(), userId]
-  );
-}
-
-export async function clearGmailConnection(userId: number): Promise<void> {
-  const database = await getDb();
-  await database.query(
-    `UPDATE users SET gmail_email = NULL, gmail_refresh_token = NULL, gmail_connected_at = NULL WHERE id = $1`,
-    [userId]
-  );
-}
-
-/** Every app-user with a live Gmail connection — polled by the background payment scanner. */
-export async function listUsersWithGmailConnected(): Promise<UserRecord[]> {
-  const database = await getDb();
-  const { rows } = await database.query<UserRecord>(`SELECT * FROM users WHERE gmail_refresh_token IS NOT NULL`);
-  return rows;
-}
-
-// ---------------------------------------------------------------------------
-// Gmail background payment detection (backend/gmail/paymentScanner.ts)
-// ---------------------------------------------------------------------------
-
-export async function hasProcessedGmailMessage(userId: number, messageId: string): Promise<boolean> {
-  const database = await getDb();
-  const { rows } = await database.query(
-    `SELECT 1 FROM gmail_processed_messages WHERE user_id = $1 AND message_id = $2`,
-    [userId, messageId]
-  );
-  return rows.length > 0;
-}
-
-export async function markGmailMessageProcessed(userId: number, messageId: string): Promise<void> {
-  const database = await getDb();
-  await database.query(
-    `INSERT INTO gmail_processed_messages (user_id, message_id, processed_at) VALUES ($1, $2, $3)
-     ON CONFLICT (user_id, message_id) DO NOTHING`,
-    [userId, messageId, new Date().toISOString()]
-  );
-}
-
-/** Candidate debts for the payment scanner to match a detected amount against — deliberately an
- * exact-amount match only, scoped to this user's own unpaid debts. Returns every match rather than
- * picking one: the caller only auto-acts when there's exactly one (a wrong auto-mark-paid is worse
- * than a missed one), leaving zero-or-multiple-match cases for the user to reconcile manually. */
-// Within half a paisa — `amount` is DOUBLE PRECISION, so a debt amount computed from a split
-// (rather than typed in directly) can carry harmless floating-point rounding drift; a real
-// payment email's stated amount should never differ from the actual debt by more than this.
-const AMOUNT_MATCH_TOLERANCE = 0.005;
-
-export async function findUnpaidDebtsByAmount(userId: number, amount: number): Promise<ExpenseDebt[]> {
-  const database = await getDb();
-  const { rows } = await database.query<ExpenseDebt>(
-    `SELECT * FROM expense_debts WHERE user_id = $1 AND status = 'UNPAID' AND ABS(amount - $2) < $3`,
-    [userId, amount, AMOUNT_MATCH_TOLERANCE]
-  );
-  return rows;
 }
 
 // ---------------------------------------------------------------------------

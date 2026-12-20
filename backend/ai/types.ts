@@ -337,8 +337,8 @@ export const EXPENSE_USER_PROMPT = `Extract whatever expense/payment information
 }`;
 
 export const REMINDER_SYSTEM_PROMPT = `You are the message-writing component of "Unhinged Debt Collector", an app that helps a \
-person write a Telegram debt reminder to someone who owes them money. You are ghost-writing a text \
-message this specific person would actually send, from their own phone, to someone they actually \
+person write a debt reminder to someone who owes them money. It is delivered as a short personal \
+email, but you are ghost-writing it like a text message this specific person would actually send, to someone they actually \
 know — not drafting a notice on their behalf.
 
 Resolve inputs in this order, highest priority first, whenever any of them would otherwise conflict:
@@ -524,7 +524,7 @@ person.description that actually shaped the message (e.g. "sibling + always forg
 blunt but affectionate") — if that's genuinely hard to point to, the message probably isn't tailored \
 enough yet.
 - The message must stay short (usually 1-3 sentences, sometimes just one line) and read like a \
-real Telegram message this specific person would actually send to this specific other person — \
+real personal message this specific person would actually send to this specific other person — \
 not a form letter, not marketing copy, not customer support.
 - Even at "Very Angry" or "Unhinged", the message must never be a real threat, never harassment, and never abusive language — "Unhinged" stays weird/funny/dramatic; the angry steps stay blunt and fed up, not violent or menacing.
 - If asked to regenerate, write a genuinely different phrasing/joke/structure from the previous \
@@ -588,16 +588,13 @@ export function buildReminderPrompt(params: {
 }
 
 /**
- * A short, one-time Telegram message sent the moment a debt is marked paid, thanking the person
+ * A short, one-time email sent the moment a debt is marked paid, thanking the person
  * and (as a side effect) stopping the automatic reminder scheduler for that debt, since it only
  * ever picks up debts still UNPAID. Deliberately a separate, much smaller prompt from
  * REMINDER_SYSTEM_PROMPT above: this is not a reminder and must never ask for money, reference an
  * amount as still owed, or reuse any escalation/urgency framing — it's just a quick, genuine thanks.
  */
-/** How the debt came to be marked paid — the thank-you can reflect it ("just saw it come through"). */
-export type PaidVia = "gmail" | "manual";
-
-export const THANK_YOU_SYSTEM_PROMPT = `You are ghost-writing a single short "thanks for paying" Telegram text from one real person to \
+export const THANK_YOU_SYSTEM_PROMPT = `You are ghost-writing a single short "thanks for paying" message (delivered by email) from one real person to \
 another, for the "Unhinged Debt Collector" app. This is NOT a reminder and must never ask for \
 money, mention an amount as still owed, or use any reminder/escalation framing — the debt is \
 already paid; this message only exists to say thanks.
@@ -621,8 +618,7 @@ this can land as playful relief that it's settled ("finallyyy 😭 thank u"), cl
 friendly, never still annoyed, never guilt-tripping, never passive-aggressive. (Unless formalityLocked.)
   - A long daysOutstanding with no reminders → a relaxed thanks, no comment on the delay.
   - previousPaidDebts > 0 → they're reliable; it's fine to sound easy about it.
-- How it was confirmed (paidVia): "gmail" means the payment was just spotted arriving, so something \
-like "just got it" fits; "manual" means the user marked it paid themselves.
+- The user marked it paid themselves after confirming the money arrived, so something like "got it" fits.
 
 Rules:
 - Keep it very short: almost always a single short line, sometimes just a few words.
@@ -635,7 +631,7 @@ Rules:
 Respond with ONLY a JSON object, no prose outside it, in exactly this shape:
 { "message": string }`;
 
-export function buildThankYouPrompt(context: ReminderContext, paidVia: PaidVia): string {
+export function buildThankYouPrompt(context: ReminderContext): string {
   const { person, debt, history } = context;
   const thankYouContext = {
     person,
@@ -652,7 +648,6 @@ export function buildThankYouPrompt(context: ReminderContext, paidVia: PaidVia):
       lastToneForThisDebt: history.lastToneForThisDebt,
       previousPaidDebts: history.previousPaidDebts,
     },
-    paidVia,
   };
   return [
     `Context:\n${JSON.stringify(thankYouContext, null, 2)}`,
@@ -665,188 +660,4 @@ export function normalizeGeneratedThankYou(parsed: { message?: unknown }): strin
   const message = typeof parsed.message === "string" ? parsed.message.trim() : "";
   if (!message) throw new AiRequestError("AI response was missing a valid thank-you message.");
   return stripEmDashes(message);
-}
-
-// ---------------------------------------------------------------------------
-// Gmail background payment detection (backend/gmail/paymentScanner.ts)
-// ---------------------------------------------------------------------------
-
-/** Raw model output — mapped defensively onto `GmailPaymentExtraction` immediately after parsing,
- * same convention as `RawExpenseExtraction` above; nothing downstream sees this shape. */
-export interface RawGmailPaymentExtraction {
-  is_payment: boolean;
-  amount: number | null;
-  payer_identifier: string | null;
-  confidence: number;
-}
-
-export interface GmailPaymentExtraction {
-  isPayment: boolean;
-  amount: number | null;
-  payerIdentifier: string | null;
-  confidence: number;
-  /** Set when the model couldn't produce valid JSON at all — a genuinely unreadable/malformed
-   * email, not a real "this isn't a payment" classification. Same honest-uncertainty convention as
-   * ExpenseReadResult.extractionFailed. */
-  extractionFailed?: boolean;
-}
-
-export function emptyGmailPaymentExtraction(): GmailPaymentExtraction {
-  return { isPayment: false, amount: null, payerIdentifier: null, confidence: 0, extractionFailed: true };
-}
-
-export function mapRawGmailPaymentExtraction(raw: Partial<RawGmailPaymentExtraction>): GmailPaymentExtraction {
-  return {
-    isPayment: Boolean(raw.is_payment),
-    amount: typeof raw.amount === "number" ? raw.amount : null,
-    payerIdentifier: raw.payer_identifier ?? null,
-    confidence: typeof raw.confidence === "number" ? raw.confidence : 0,
-  };
-}
-
-export const GMAIL_PAYMENT_SYSTEM_PROMPT = `You read one email (subject + body text) from a user's Gmail inbox and decide whether it is a \
-payment/UPI/bank-transfer confirmation telling the user that someone paid them money — e.g. a UPI \
-app's "payment received" notification, a bank credit alert, or similar. It is NOT a payment \
-confirmation if it's a receipt for something the user themselves bought, a marketing email, a bill \
-reminder, an unrelated notification, or anything else that isn't specifically about money arriving \
-in the user's own account.
-
-Only report what the email text actually states. Never invent an amount or a payer identifier that \
-isn't clearly present. If the email is a genuine payment-received notification but you can't \
-confidently read the amount, still set "is_payment" true with "amount" null rather than guessing a \
-number.
-
-Pay close attention to whatever identifies WHO paid — this matters when several people owe the user \
-similar amounts, so the app can tell them apart. UPI/bank notifications often show a phone number \
-(sometimes partially masked, e.g. "98XXXXXX10" or "XXXXXX1234") instead of a name — capture that \
-verbatim in "payer_identifier" if no name is given. A name, a UPI ID/VPA (like "name@bank"), and a \
-phone number are all valid things to put in "payer_identifier" — prefer whichever is most complete \
-and specific if more than one appears.
-
-Set "confidence" (0-1) to reflect how clearly the email states this is a payment received and how \
-legible/complete the amount and payer are — high (0.8-1) for an unambiguous, clearly-formatted \
-notification; lower (below 0.5) for an ambiguous or oddly-formatted email. A low confidence with \
-partially-filled fields is a valid, honest result.
-
-Respond with ONLY valid JSON. No markdown code fences, no prose before or after — just the JSON \
-object. If the email clearly isn't a payment notification at all, still return the full JSON shape \
-with "is_payment": false and the other fields null/0, rather than failing to produce valid JSON.`;
-
-export function buildGmailPaymentPrompt(subject: string, bodyText: string): string {
-  return `Email subject: ${subject}\n\nEmail body:\n${bodyText}\n\nRespond with ONLY this JSON shape, nothing else:
-{
-  "is_payment": boolean,           // true only if this is specifically a "you received a payment" notification
-  "amount": number | null,         // the amount received, if clearly stated — never guessed
-  "payer_identifier": string | null, // the payer's name, UPI ID/VPA, or phone number (even partially masked) as stated in the email, if any — never invented
-  "confidence": number             // 0-1, your confidence in this classification
-}`;
-}
-
-// ---------------------------------------------------------------------------
-// Gmail Sync — one debt, one user-initiated check (backend/gmail/debtSync.ts,
-// backend/api/routes/debts.ts's POST /:debtId/sync). Distinct from the background scanner's open
-// classification above: this reads one candidate email against ONE specific target debt. The model
-// only EXTRACTS facts (is money arriving, how much, from whom, and whether that payer is the target
-// person) — it never decides "paid" on its own. backend/gmail/debtSync.ts then checks all three
-// matching signals itself (person/name + date + exact amount) and only a full match marks the debt
-// paid.
-// ---------------------------------------------------------------------------
-
-export type DebtSyncMatchStatus = "PAYMENT_FOUND" | "POSSIBLE_PAYMENT" | "NO_PAYMENT_FOUND";
-
-/** Raw model output — mapped defensively onto `DebtSyncExtraction` immediately after parsing, same
- * convention as `RawGmailPaymentExtraction` above. */
-export interface RawDebtSyncExtraction {
-  is_incoming_payment: boolean;
-  amount: number | null;
-  payer: string | null;
-  payer_matches_person: boolean;
-  reason: string | null;
-}
-
-export interface DebtSyncExtraction {
-  /** The email says money ARRIVED to the user (not a purchase receipt, not marketing, not money the
-   * user sent out). */
-  isIncomingPayment: boolean;
-  /** The exact amount the email says was received — compared to the debt amount in code, never by
-   * the model. */
-  amount: number | null;
-  /** Payer as the email states it (name, UPI ID/VPA, or phone, possibly masked). */
-  payer: string | null;
-  /** The model's judgment that `payer` refers to the target person (allowing "Raj K." for
-   * "Raj Kumar", a masked phone sharing the last digits, etc.). */
-  payerMatchesPerson: boolean;
-  reason: string;
-  /** Set when the model couldn't produce valid JSON at all — treated as "skip this candidate". */
-  extractionFailed?: boolean;
-}
-
-export function emptyDebtSyncExtraction(): DebtSyncExtraction {
-  return { isIncomingPayment: false, amount: null, payer: null, payerMatchesPerson: false, reason: "", extractionFailed: true };
-}
-
-export function mapRawDebtSyncExtraction(raw: Partial<RawDebtSyncExtraction>): DebtSyncExtraction {
-  const amount = typeof raw.amount === "number" ? raw.amount : Number(raw.amount);
-  return {
-    isIncomingPayment: raw.is_incoming_payment === true,
-    amount: raw.amount != null && Number.isFinite(amount) ? amount : null,
-    payer: typeof raw.payer === "string" && raw.payer.trim() ? raw.payer.trim() : null,
-    payerMatchesPerson: raw.payer_matches_person === true,
-    reason: typeof raw.reason === "string" ? raw.reason.trim() : "",
-  };
-}
-
-export const DEBT_SYNC_SYSTEM_PROMPT = `You read ONE email (subject + body text) from a user's Gmail inbox and extract facts about it, \
-for checking whether ONE specific person paid the user back. You are given who owes the money (a name, \
-and optionally a Telegram username and/or phone number). You do NOT decide whether the debt is paid — \
-you only report what the email actually says.
-
-Extract:
-- "is_incoming_payment": true only if the email says money ARRIVED to the user (a UPI "received" \
-notification, a bank credit alert, "X paid you", "X sent you ₹..."). false for purchase receipts, money \
-the user sent out, marketing, payment requests/reminders, or anything unrelated.
-- "amount": the exact amount received, as a plain number (₹850 / INR 850 / Rs. 850.00 → 850). null if \
-the email doesn't clearly state it. Never guess or round.
-- "payer": who the money came from, exactly as the email shows it (a name, a UPI ID/VPA, or a phone \
-number, even partially masked). null if the email doesn't say.
-- "payer_matches_person": true only if "payer" plausibly refers to the target person — a close but \
-inexact match counts ("Raj K." or "rajkumar@okaxis" for a saved "Raj Kumar", a masked phone sharing its \
-last few digits). false if the payer is someone else, or if there is no payer in the email.
-- "reason": one short, plain-language sentence (under ~25 words) a person could read directly — never a \
-dump of the email.
-
-Never invent a fact that isn't in the email. Respond with ONLY valid JSON. No markdown code fences, no \
-prose before or after the JSON. If the email clearly isn't a payment at all, still return the full JSON \
-shape with "is_incoming_payment": false rather than failing to produce valid JSON.`;
-
-export function buildDebtSyncPrompt(params: {
-  personName: string;
-  personUsername: string | null;
-  personPhone: string | null;
-  emailSubject: string;
-  emailBody: string;
-}): string {
-  const who = [
-    params.personName,
-    params.personUsername ? `Telegram username: ${params.personUsername}` : null,
-    params.personPhone ? `phone: ${params.personPhone}` : null,
-  ]
-    .filter(Boolean)
-    .join(", ");
-  return `Target person who owes the user money: ${who}
-
-Candidate email:
-Subject: ${params.emailSubject}
-
-Body:
-${params.emailBody}
-
-Respond with ONLY this JSON shape, nothing else:
-{
-  "is_incoming_payment": boolean,
-  "amount": number | null,
-  "payer": string | null,
-  "payer_matches_person": boolean,
-  "reason": string
-}`;
 }

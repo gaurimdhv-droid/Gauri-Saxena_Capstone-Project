@@ -1,7 +1,7 @@
 {
   "name": "unhinged-debt-collector-mcp-server",
   "version": "0.1.0",
-  "description": "MCP server for Unhinged Debt Collector (Telegram tool)",
+  "description": "MCP server for Unhinged Debt Collector (email reminders via Resend)",
   "type": "module",
   "main": "compiled/debt-collector-telegram-system/backend/index.js",
   "engines": {

@@ -1,10 +1,11 @@
-import { NavLink, Outlet } from "react-router-dom";
+import { Link, NavLink, Outlet } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 
 const NAV_ITEMS = [
   { to: "/dashboard", label: "Dashboard" },
   { to: "/people", label: "People" },
   { to: "/expenses", label: "Expenses" },
+  { to: "/how-to-use", label: "How to use" },
 ];
 
 export function Layout() {
@@ -64,6 +65,14 @@ export function Layout() {
       </header>
 
       <main className="mx-auto max-w-6xl px-6 py-8">
+        {user && !user.email && (
+          <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-accent/30 bg-accent/5 px-5 py-3 text-sm text-ink">
+            <span>Add your email so that when friends reply to your reminders, it reaches you.</span>
+            <Link to="/settings" className="rounded-full bg-ink px-4 py-1.5 text-xs font-semibold text-paper">
+              Add my email
+            </Link>
+          </div>
+        )}
         <Outlet />
       </main>
     </div>

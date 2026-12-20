@@ -10,6 +10,7 @@ import { People } from "./pages/People";
 import { PersonDetail } from "./pages/PersonDetail";
 import { Expenses } from "./pages/Expenses";
 import { Settings } from "./pages/Settings";
+import { HowToUse } from "./pages/HowToUse";
 
 function RequireAuth({ children }: { children: ReactElement }) {
   const { user, loading } = useAuth();
@@ -41,6 +42,7 @@ function AppRoutes() {
             scroll to one specific expense's card (e.g. from a person's debt history). */}
         <Route path="/expenses/:id" element={<Expenses />} />
         <Route path="/settings" element={<Settings />} />
+        <Route path="/how-to-use" element={<HowToUse />} />
       </Route>
       <Route path="*" element={<Navigate to={user ? "/dashboard" : "/login"} replace />} />
     </Routes>

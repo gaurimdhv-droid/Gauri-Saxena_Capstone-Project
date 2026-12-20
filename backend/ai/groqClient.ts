@@ -25,8 +25,7 @@ function getTextModel(): string {
 
 /**
  * App-wide Groq pause. When Groq answers 429 (e.g. the daily token limit is used up), every caller —
- * the reminder scheduler, message generation, thank-you messages, expense reading, the Gmail AI
- * fallback — stops hitting Groq until the wait Groq itself asked for has passed, and fails
+ * the reminder scheduler, message generation, thank-you messages, expense reading — stops hitting Groq until the wait Groq itself asked for has passed, and fails
  * instantly instead. Without this, the reminder scheduler retried the same debt every few seconds
  * and re-drained the daily budget the moment any of it freed up.
  */
