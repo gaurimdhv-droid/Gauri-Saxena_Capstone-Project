@@ -11,17 +11,16 @@
  *    a stale cached one, so `history.remindersForThisDebt` always reflects reality right before
  *    generating.
  *  - skills/escalationSkill.ts to turn that fresh reminder count into a forced tone + stage note.
- *  - debtCollectorAgent.generateDraft (→ messageDraftAgent → skills/messageDraftSkill.ts → Groq) for
+ *  - debtCollectorAgent.generateDraft (→ messageDraftAgent → skills/messageDraftSkill.ts → Groq, or the
+ *    hardcoded library in backend/ai/fallbackMessages.ts when Groq is unavailable) for
  *    the actual message text — the same "no em/en dashes, no corporate language, no fixed
  *    templates" generation the manual first reminder uses.
- *  - debtCollectorAgent.sendReminder (→ telegramAgent → skills/telegramSkill.ts, then
+ *  - debtCollectorAgent.sendReminder (→ emailAgent → skills/emailSkill.ts → Resend, then
  *    reminderAgent.logReminder → recordReminder) for the actual send + audit-log row.
  *
- * Activation mirrors backend/index.ts's `shouldPollTelegram()` exactly, and for the same reason:
- * this is another "only one process may act" problem. Telegram only allows one active poller per
- * bot token, and in the same way, running this scheduler in both a local dev instance and the
- * deployed Railway instance at once would let both fire the same debt's follow-up simultaneously,
- * double-sending. See `shouldRunReminderScheduler()` in backend/index.ts.
+ * This is an "only one process may act" problem: running this scheduler in both a local dev instance
+ * and the deployed Railway instance at once would let both fire the same debt's follow-up
+ * simultaneously, double-sending. See `shouldRunReminderScheduler()` in backend/index.ts.
  */
 
 import * as agent from "../../agent/debtCollectorAgent.js";
@@ -32,13 +31,12 @@ import { escalationForFollowUp } from "../../skills/escalationSkill.js";
 import { shouldStayFormal } from "../../skills/formalitySkill.js";
 import { getDebtsDueForAutomaticFollowUp, type ExpenseDebt } from "../database/database.js";
 import { getReminderIntervalMinutes } from "./schedulerConfig.js";
-import { groqCooldownRemainingMs, isAiAvailableNow } from "../ai/groqClient.js";
 
 /** Never fires more than once per debt at a time, even if a tick takes longer than the poll cadence. */
 const debtsCurrentlyProcessing = new Set<number>();
 
 /**
- * A debt whose follow-up keeps failing (Groq down, Telegram rejecting the send, missing data) is
+ * A debt whose follow-up keeps failing (Resend rejecting the send, missing data) is
  * retried after 1, 2, 4, 8… minutes, capped at 30, instead of on every 15s poll — the old behavior
  * retried one failing debt ~240 times an hour and burned the whole daily Groq token budget. Cleared
  * as soon as that debt succeeds. In-memory only: a restart simply retries once, then backs off again.
@@ -59,8 +57,6 @@ function isBackingOff(debtId: number): boolean {
   return Boolean(entry && Date.now() < entry.nextAttemptMs);
 }
 
-/** Logged once per Groq pause rather than on every 15s poll. */
-let loggedGroqPause = false;
 
 async function processDebt(userId: number, debtId: number): Promise<void> {
   if (debtsCurrentlyProcessing.has(debtId) || isBackingOff(debtId)) return;
@@ -125,19 +121,8 @@ async function processDebt(userId: number, debtId: number): Promise<void> {
 }
 
 export async function runReminderSchedulerTick(): Promise<void> {
-  // Every follow-up needs Groq to write the message — while Groq has asked us to wait (e.g. the daily
-  // token limit is used up), don't even try. Due debts are simply picked up on the first tick after.
-  // With the Claude backup configured, follow-ups keep going through it instead of pausing.
-  const groqPausedMs = groqCooldownRemainingMs();
-  if (!isAiAvailableNow()) {
-    if (!loggedGroqPause) {
-      console.log(`[reminder-scheduler] Groq is rate-limited — pausing follow-ups for ${Math.ceil(groqPausedMs / 60_000)} min.`);
-      loggedGroqPause = true;
-    }
-    return;
-  }
-  loggedGroqPause = false;
-
+  // No pause when Groq is rate-limited or down: messageDraftSkill falls back to the hardcoded
+  // message library (backend/ai/fallbackMessages.ts), so follow-ups keep going on schedule.
   const intervalMinutes = getReminderIntervalMinutes();
   const cutoffIso = new Date(Date.now() - intervalMinutes * 60_000).toISOString();
 

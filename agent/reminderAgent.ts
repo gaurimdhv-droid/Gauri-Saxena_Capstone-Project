@@ -1,7 +1,7 @@
 /**
  * Reminder Agent — the addressable interface debtCollectorAgent (Main Agent)
  * calls to record and query the permanent send-attempt history. Delegates
- * to skills/reminderSkill.ts. A row is only ever written once telegramAgent
+ * to skills/reminderSkill.ts. A row is only ever written once emailAgent
  * has actually tried to deliver a message.
  */
 
@@ -16,7 +16,7 @@ export function logReminder(
     message: string;
     tone: string | null;
     status: ReminderStatus;
-    telegramMessageId?: string | number | null;
+    messageId?: string | null;
   }
 ): Promise<Reminder> {
   return reminderSkill.logReminder(userId, input);

@@ -2,11 +2,13 @@ import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { ErrorBanner } from "../components/ErrorBanner";
+import { EMAIL_PATTERN } from "../components/EmailPreview";
 
 export function Login() {
   const { login, recoverAccount } = useAuth();
   const navigate = useNavigate();
   const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -18,10 +20,14 @@ export function Login() {
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     if (!name.trim()) return;
+    if (!EMAIL_PATTERN.test(email.trim())) {
+      setError("Add your email address so replies to your reminders reach you.");
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
-      const authed = await login(name);
+      const authed = await login(name, email.trim());
       // Handed off via sessionStorage, not router state — the declarative redirect on the /login
       // route (see App.tsx: user becomes truthy -> <Navigate to="/dashboard" replace/>) fires as
       // soon as `login()` sets the user, racing this very call and replacing history without any
@@ -81,7 +87,22 @@ export function Login() {
               className="w-full rounded-lg border border-border bg-paper px-3 py-2.5 text-ink outline-none focus:border-ink"
             />
             <p className="mt-2 text-xs text-ink-faint">
-              We'll use this to personalize your experience — no password needed.
+              Your friends see this name on every reminder ("{name.trim() || "Your name"} has asked you to pay…").
+            </p>
+
+            <label htmlFor="email" className="mb-1.5 mt-5 block text-sm font-medium text-ink">
+              Your email
+            </label>
+            <input
+              id="email"
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="you@gmail.com"
+              className="w-full rounded-lg border border-border bg-paper px-3 py-2.5 text-ink outline-none focus:border-ink"
+            />
+            <p className="mt-2 text-xs text-ink-faint">
+              You get a copy of every reminder you send, and friends' replies come straight here. No password needed.
             </p>
 
             {error && (
@@ -92,7 +113,7 @@ export function Login() {
 
             <button
               type="submit"
-              disabled={!name.trim() || submitting}
+              disabled={!name.trim() || !email.trim() || submitting}
               className="mt-5 w-full rounded-lg bg-ink py-2.5 text-sm font-semibold text-paper transition-opacity hover:opacity-90 disabled:opacity-40"
             >
               {submitting ? "Continuing…" : "Continue"}

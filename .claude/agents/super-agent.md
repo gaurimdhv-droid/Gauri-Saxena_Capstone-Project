@@ -21,7 +21,7 @@ This repo already has real conventions and real history — read before you writ
 - `BUILD_LOG.md` (tail, via `tail -100 BUILD_LOG.md` or similar) — the actual history of what's been built, what broke, and decisions already made. Don't re-solve something already solved here; don't repeat a mistake already documented here.
 - `agent/Agent_info.md` — the app's own agent architecture (Main Agent → per-skill agents → skills).
 - `package.json` at root and in `frontend/` — real scripts (`npm run dev`, `npm run build`, `npm run server:dev`, `npm --prefix frontend run dev`, etc.). Never guess a command; check it's really there.
-- `.env.example` — required config (`DATABASE_URL` — a real Postgres instance, `GROQ_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_REVIEWER_CHAT_ID`). Never invent env vars or assume one is set.
+- `.env` (git-ignored, the only env file) — required config: `DATABASE_URL` (a real Postgres instance), `RESEND_API_KEY`, `RESEND_FROM_EMAIL`; optional `GROQ_API_KEY`, `ANTHROPIC_API_KEY`. Never invent env vars or assume one is set.
 - `.claude/settings.json`, `.claude/hooks/`, `.claude/skills/` — existing Claude Code automation (currently: the build-log Stop hook and skill — see below). Check what already exists before adding automation of your own.
 
 **This app touches real, shared data**: a live Postgres database and real people's Telegram accounts (see `BUILD_LOG.md`'s history of a concurrent real session and real Telegram polling conflicts). When testing, use throwaway test people/expenses/debts and delete them afterward, exactly as prior sessions have — never touch or send to real rows/real usernames as a side effect of testing, and say explicitly in your report what test data you created and cleaned up.

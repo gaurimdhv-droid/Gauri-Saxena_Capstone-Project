@@ -23,7 +23,7 @@ remindersRouter.get("/", async (req, res) => {
         status: r.status,
         createdAt: r.created_at,
         sentAt: r.sent_at,
-        telegramMessageId: r.telegram_message_id,
+        messageId: r.telegram_message_id,
       };
     })
   );

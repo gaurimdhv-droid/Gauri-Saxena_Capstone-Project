@@ -3,12 +3,12 @@
  * debtCollectorAgent (Main Agent) calls to turn a context object into a
  * reminder message via Groq. Delegates to skills/messageDraftSkill.ts.
  * Creates drafts only — never sends, never decides that a message should
- * be sent; that's telegramAgent's job, triggered only by an explicit user
+ * be sent; that's emailAgent's job, triggered only by an explicit user
  * action.
  */
 
 import { draftReminderMessage, draftThankYouMessage } from "../skills/messageDraftSkill.js";
-import type { GeneratedReminder, PaidVia, ReminderContext, Tone } from "../backend/ai/types.js";
+import type { GeneratedReminder, ReminderContext, Tone } from "../backend/ai/types.js";
 
 export function draftMessage(params: {
   context: ReminderContext;
@@ -22,6 +22,6 @@ export function draftMessage(params: {
 }
 
 /** The one-time "thanks for paying" message — see skills/messageDraftSkill.ts. */
-export function draftThankYou(context: ReminderContext, paidVia: PaidVia): Promise<string> {
-  return draftThankYouMessage(context, paidVia);
+export function draftThankYou(context: ReminderContext): Promise<string> {
+  return draftThankYouMessage(context);
 }

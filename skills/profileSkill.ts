@@ -1,6 +1,6 @@
 /**
  * Profile Skill — owns everything about a person: creating, updating,
- * finding, and their Telegram verification status. Debt/expense history for
+ * finding, and whether they have an email address to send reminders to. Debt/expense history for
  * a profile is read via debtSkill, not duplicated here.
  */
 
@@ -19,6 +19,7 @@ import {
 export interface CreatePersonInput {
   name: string;
   telegramUsername?: string;
+  email?: string;
   relationship?: string;
   notes?: string;
   phoneNumber?: string;
@@ -63,15 +64,16 @@ export function editPerson(
     relationship: string | null;
     notes: string | null;
     phoneNumber: string | null;
+    email: string | null;
     keepFormal: boolean;
   }>
 ): Promise<Person | undefined> {
   return updatePerson(userId, id, patch);
 }
 
-/** A person can be sent to for real only once the poller has seen a genuine incoming message from them. */
-export function isTelegramVerified(person: Person): boolean {
-  return Boolean(person.telegram_verified);
+/** A person can be sent reminders only once they have an email address saved. */
+export function hasEmail(person: Person): boolean {
+  return Boolean(person.email?.trim());
 }
 
 /** Removes a person and only that person — never their expenses/debts (a real DB foreign key blocks this while any debt still references them). */

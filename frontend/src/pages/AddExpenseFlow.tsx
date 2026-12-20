@@ -11,7 +11,7 @@ import {
   getHealth,
   listPeople,
   removeDebt,
-  sendDebtViaTelegram,
+  sendDebtByEmail,
   updateExpense,
   type DebtSummary,
   type Expense,
@@ -21,6 +21,7 @@ import {
 import { formatCurrency } from "../lib/format";
 import { ErrorBanner } from "../components/ErrorBanner";
 import { ToneBadge } from "../components/ToneBadge";
+import { EMAIL_PATTERN, EmailPreview } from "../components/EmailPreview";
 import { useAuth } from "../context/AuthContext";
 
 type Step = "choice" | "upload" | "manual" | "extracted" | "people" | "items" | "review" | "done";
@@ -64,7 +65,7 @@ interface RecipientCard {
   editError: string | null;
   draftText: string;
   sending: boolean;
-  sendError: { message: string; notVerified: boolean } | null;
+  sendError: { message: string; noEmail: boolean } | null;
   sent: boolean;
   selectedForSend: boolean;
 }
@@ -159,7 +160,7 @@ export function AddExpenseFlow() {
   const [selectedPeopleIds, setSelectedPeopleIds] = useState<Set<number>>(new Set());
   const [addingNewPerson, setAddingNewPerson] = useState(false);
   const [newPersonName, setNewPersonName] = useState("");
-  const [newPersonUsername, setNewPersonUsername] = useState("");
+  const [newPersonEmail, setNewPersonEmail] = useState("");
   const [newPersonRelationship, setNewPersonRelationship] = useState("");
   const [newPersonPhone, setNewPersonPhone] = useState("");
   const [newPersonDescription, setNewPersonDescription] = useState("");
@@ -204,7 +205,7 @@ export function AddExpenseFlow() {
       setExpense(result);
       setStep("extracted");
     } catch (err) {
-      const message = err instanceof ApiError ? err.message : "Couldn't read that image. Try another photo.";
+      const message = err instanceof ApiError ? err.message : "That photo couldn't be uploaded. Try again, or enter it manually.";
       setExtractError({ message, aiNotConfigured: err instanceof ApiError && err.aiNotConfigured });
     } finally {
       setExtracting(false);
@@ -286,14 +287,18 @@ export function AddExpenseFlow() {
   async function addNewPerson() {
     setPersonError(null);
     if (!newPersonName.trim()) {
-      setPersonError("Name is required.");
+      setPersonError("Add their name — it's how the email greets them.");
+      return;
+    }
+    if (!EMAIL_PATTERN.test(newPersonEmail.trim())) {
+      setPersonError("Add a valid email address — it's where their reminder is sent.");
       return;
     }
     setSavingPerson(true);
     try {
       const person = await createPerson({
         name: newPersonName.trim(),
-        telegramUsername: newPersonUsername.trim() || undefined,
+        email: newPersonEmail.trim() || undefined,
         relationship: newPersonRelationship.trim() || undefined,
         phoneNumber: newPersonPhone.trim() || undefined,
         notes: newPersonDescription.trim() || undefined,
@@ -302,7 +307,7 @@ export function AddExpenseFlow() {
       setSelectedPeopleIds((prev) => new Set(prev).add(person.id));
       setAddingNewPerson(false);
       setNewPersonName("");
-      setNewPersonUsername("");
+      setNewPersonEmail("");
       setNewPersonRelationship("");
       setNewPersonPhone("");
       setNewPersonDescription("");
@@ -593,19 +598,19 @@ export function AddExpenseFlow() {
   async function sendOne(debtId: number) {
     // `sending` in React state alone can race: a fast double-click (e.g. on "Retry Send") can fire
     // this twice before the first setRecipients call above commits and re-renders, so both calls
-    // would read the same stale `sending: false` and both send a real duplicate Telegram message.
+    // would read the same stale `sending: false` and both send a real duplicate email.
     // sendingIdsRef is checked and updated synchronously, before any state update or await, to close
     // that window.
     if (sendingIdsRef.current.has(debtId)) return;
     sendingIdsRef.current.add(debtId);
     setRecipients((prev) => prev.map((c) => (c.debt.id === debtId ? { ...c, sending: true, sendError: null } : c)));
     try {
-      await sendDebtViaTelegram(debtId);
+      await sendDebtByEmail(debtId);
       setRecipients((prev) => prev.map((c) => (c.debt.id === debtId ? { ...c, sending: false, sent: true } : c)));
     } catch (err) {
-      const notVerified = err instanceof ApiError && err.notVerified;
+      const noEmail = err instanceof ApiError && err.noEmail;
       const message = err instanceof Error ? err.message : "Couldn't send the message.";
-      setRecipients((prev) => prev.map((c) => (c.debt.id === debtId ? { ...c, sending: false, sendError: { message, notVerified } } : c)));
+      setRecipients((prev) => prev.map((c) => (c.debt.id === debtId ? { ...c, sending: false, sendError: { message, noEmail } } : c)));
     } finally {
       sendingIdsRef.current.delete(debtId);
     }
@@ -768,12 +773,12 @@ export function AddExpenseFlow() {
       {step === "extracted" && expense && (
         <div>
           <h1 className="font-display mb-2 text-2xl font-bold text-ink">
-            {expense.extractionFailed ? "Couldn't read that image" : "Expense detected"}
+            {expense.extractionFailed ? "Add the details" : "Expense detected"}
           </h1>
           {expense.extractionFailed ? (
-            <div className="mb-6">
-              <ErrorBanner message="We couldn't make out the details in that image. No problem — just fill them in below yourself." />
-            </div>
+            <p className="mb-6 text-sm text-ink-soft">
+              Your photo is saved. Fill in the total and anything else below, then carry on as usual.
+            </p>
           ) : (
             <p className="mb-6 text-sm text-ink-soft">
               Read via {expense.extractionMethod === "ocr" ? "OCR + text AI" : "AI vision"}. Check the details and fix
@@ -867,9 +872,7 @@ export function AddExpenseFlow() {
                     <div>
                       <p className="font-medium text-ink">{person.name}</p>
                       <p className="text-sm text-ink-faint">
-                        {person.telegramUsername ? `@${person.telegramUsername}` : "No Telegram username"} ·{" "}
-                        {person.relationship ?? "no relationship set"}
-                        {person.telegramVerified && <span className="text-[var(--color-success)]"> · verified</span>}
+                        {person.email ?? "No email yet"} · {person.relationship ?? "no relationship set"}
                       </p>
                     </div>
                   </div>
@@ -889,15 +892,19 @@ export function AddExpenseFlow() {
 
           {addingNewPerson && (
             <div className="space-y-4 rounded-2xl border border-border bg-card p-5">
-              <Field label="Name" value={newPersonName} onChange={setNewPersonName} />
+              <p className="text-sm font-semibold text-ink">1. Who are they, and where should the email go?</p>
+              <Field label="Name *" value={newPersonName} onChange={setNewPersonName} placeholder="Rahul" />
               <Field
-                label="Telegram username (optional)"
-                value={newPersonUsername}
-                onChange={setNewPersonUsername}
-                placeholder="rahul123 — only needed to send them Telegram reminders"
+                label="Email *"
+                type="email"
+                value={newPersonEmail}
+                onChange={setNewPersonEmail}
+                placeholder="rahul@gmail.com"
               />
-              <Field label="Phone number" value={newPersonPhone} onChange={setNewPersonPhone} placeholder="Optional" />
+              <EmailPreview personName={newPersonName} personEmail={newPersonEmail} />
+              <p className="pt-2 text-sm font-semibold text-ink">2. Add context so the reminder sounds like you</p>
               <Field label="Relationship" value={newPersonRelationship} onChange={setNewPersonRelationship} placeholder="Friend, roommate, coworker…" />
+              <Field label="Phone number" value={newPersonPhone} onChange={setNewPersonPhone} placeholder="Optional — helps match UPI payments" />
               <label className="block">
                 <span className="mb-1 block text-sm font-medium text-ink">
                   Describe them (optional, but shapes the reminder's tone)
@@ -1276,15 +1283,15 @@ export function AddExpenseFlow() {
                     {r.sendError && (
                       <div className="mt-3 space-y-1">
                         <ErrorBanner message={r.sendError.message} onRetry={() => sendOne(r.debt.id)} retryLabel="Retry Send" />
-                        {r.sendError.notVerified && (
-                          <p className="text-xs text-ink-faint">Once they've messaged the bot, retry sending — no need to redo anything above.</p>
+                        {r.sendError.noEmail && (
+                          <p className="text-xs text-ink-faint">Add their email on the People page, then retry sending — no need to redo anything above.</p>
                         )}
                       </div>
                     )}
 
                     {r.sent && (
                       <p className="mt-3 text-sm font-medium text-[var(--color-success)]">
-                        Sent via Telegram. Automatic reminders will now continue every {reminderIntervalMinutes} minute
+                        Sent by email. Automatic reminders will now continue every {reminderIntervalMinutes} minute
                         {reminderIntervalMinutes === 1 ? "" : "s"} (test mode) until this is marked as paid.
                       </p>
                     )}

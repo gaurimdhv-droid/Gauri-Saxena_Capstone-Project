@@ -1,7 +1,7 @@
 /**
  * Message Draft Skill — turns a context object into a reminder message via
- * Groq. Creates drafts only. It never sends Telegram and never decides that
- * a message should be sent; that's telegramSkill's job, triggered only by
+ * Groq. Creates drafts only. It never sends email and never decides that
+ * a message should be sent; that's emailSkill's job, triggered only by
  * an explicit user action.
  *
  * `GROQ_TEXT_MODEL` (default openai/gpt-oss-120b) is a *reasoning* model — it
@@ -19,7 +19,8 @@
  * of it. Re-verified 3/3 successes on the exact same prompt after this fix.
  */
 
-import { callGroqText, parseGroqRetryDelayMs } from "../backend/ai/groqClient.js";
+import { callGroqText, isAiAvailableNow, parseGroqRetryDelayMs } from "../backend/ai/groqClient.js";
+import { fallbackReminder, fallbackThankYou } from "../backend/ai/fallbackMessages.js";
 import {
   AiRequestError,
   REMINDER_SYSTEM_PROMPT,
@@ -31,7 +32,6 @@ import {
   normalizeGeneratedReminder,
   normalizeGeneratedThankYou,
   type GeneratedReminder,
-  type PaidVia,
   type ReminderContext,
   type Tone,
 } from "../backend/ai/types.js";
@@ -82,7 +82,7 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export async function draftReminderMessage(params: {
+type DraftReminderParams = {
   context: ReminderContext;
   forcedTone?: Tone;
   /** Default tone from the escalation ladder — context may override it. */
@@ -92,7 +92,39 @@ export async function draftReminderMessage(params: {
   previousMessage?: string;
   /** Set only for an automatic escalation follow-up — see skills/escalationSkill.ts. */
   escalationNote?: string;
-}): Promise<GeneratedReminder> {
+};
+
+/**
+ * Never fails: if the AI can't write the message (no key, Groq rate-limited or down, a bad
+ * response, a network error), a ready-made one for the same ladder step and time bucket comes from
+ * the hardcoded library in backend/ai/fallbackMessages.ts, so a reminder always goes out and the
+ * user never sees an AI error in place of a message.
+ */
+export async function draftReminderMessage(params: DraftReminderParams): Promise<GeneratedReminder> {
+  const tone: Tone = params.forcedTone ?? params.ladderTone ?? "Casual";
+  const useLibrary = (reason: string): GeneratedReminder => {
+    const { message, tone: libraryTone } = fallbackReminder({
+      context: params.context,
+      tone,
+      previousMessage: params.previousMessage,
+    });
+    console.warn(`[message-draft] Using the built-in message library (${reason}).`);
+    return {
+      message,
+      tone: libraryTone,
+      reasoning: `The AI wasn't available, so this "${libraryTone}" message came from the built-in message library.`,
+    };
+  };
+
+  if (!isAiAvailableNow()) return useLibrary("AI is paused");
+  try {
+    return await draftReminderWithAi(params);
+  } catch (error) {
+    return useLibrary(error instanceof Error ? error.message.slice(0, 120) : "AI call failed");
+  }
+}
+
+async function draftReminderWithAi(params: DraftReminderParams): Promise<GeneratedReminder> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
@@ -122,14 +154,29 @@ export async function draftReminderMessage(params: {
     : new AiRequestError("Couldn't generate the message. Please try again.");
 }
 
-/** The one-time "thanks for paying" message sent when a debt is marked paid — see backend/ai/types.ts's THANK_YOU_SYSTEM_PROMPT. */
-export async function draftThankYouMessage(context: ReminderContext, paidVia: PaidVia): Promise<string> {
+/**
+ * The one-time "thanks for paying" message sent when a debt is marked paid — see
+ * backend/ai/types.ts's THANK_YOU_SYSTEM_PROMPT. Never fails: falls back to the built-in library.
+ */
+export async function draftThankYouMessage(context: ReminderContext): Promise<string> {
+  if (!isAiAvailableNow()) return fallbackThankYou(context);
+  try {
+    return await draftThankYouWithAi(context);
+  } catch (error) {
+    console.warn(
+      `[message-draft] Using the built-in thank-you library (${error instanceof Error ? error.message.slice(0, 120) : "AI call failed"}).`
+    );
+    return fallbackThankYou(context);
+  }
+}
+
+async function draftThankYouWithAi(context: ReminderContext): Promise<string> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
       const raw = await callGroqText({
         system: THANK_YOU_SYSTEM_PROMPT,
-        prompt: buildThankYouPrompt(context, paidVia),
+        prompt: buildThankYouPrompt(context),
         maxTokens: 256,
         reasoningEffort: "low",
       });

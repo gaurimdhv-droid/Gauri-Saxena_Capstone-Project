@@ -1,10 +1,9 @@
 .DS_Store
 test-file.md
 
-# Environment variables (any .env.* variant/backup, e.g. .env.railway.bak — but keep the template)
+# Environment variables — the one .env file (and any backup copy) is never committed
 .env
 .env.*
-!.env.example
 
 # Node
 node_modules/

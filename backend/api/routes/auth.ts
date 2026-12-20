@@ -6,6 +6,7 @@ import {
   formatRecoveryCode,
   getUserById,
   recoverAccount,
+  updateUserEmail,
   type UserRecord,
 } from "../../database/database.js";
 import { readCookie, requireAuth, SESSION_COOKIE_NAME, type AuthedRequest } from "../middleware/requireAuth.js";
@@ -27,8 +28,10 @@ function setSessionCookie(res: import("express").Response, token: string): void 
 }
 
 function toAuthedJson(user: UserRecord) {
-  return { id: user.id, name: user.name, recoveryCode: formatRecoveryCode(user.telegram_username) };
+  return { id: user.id, name: user.name, email: user.email, recoveryCode: formatRecoveryCode(user.telegram_username) };
 }
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
  * Onboarding stays exactly as frictionless as it always was — no password, just a name, and you're
@@ -42,12 +45,17 @@ function toAuthedJson(user: UserRecord) {
  */
 authRouter.post("/login", async (req, res) => {
   const name = String(req.body?.name ?? "").trim();
+  const email = String(req.body?.email ?? "").trim();
   if (!name) {
     res.status(400).json({ error: "Tell us what to call you to continue." });
     return;
   }
+  if (!EMAIL_PATTERN.test(email)) {
+    res.status(400).json({ error: "Add your email address so replies to your reminders reach you." });
+    return;
+  }
 
-  const user = await createUser(name);
+  const user = await createUser(name, email);
   const token = await createSession(user.id);
   setSessionCookie(res, token);
   res.json(toAuthedJson(user));
@@ -84,6 +92,22 @@ authRouter.post("/logout", async (req, res) => {
 authRouter.get("/me", requireAuth, async (req, res) => {
   const { userId } = req as AuthedRequest;
   const user = await getUserById(userId);
+  if (!user) {
+    res.status(401).json({ error: "Your session has expired. Please log in again." });
+    return;
+  }
+  res.json(toAuthedJson(user));
+});
+
+/** Settings: change (or clear) your own email — the Reply-To on every reminder you send. */
+authRouter.patch("/me", requireAuth, async (req, res) => {
+  const { userId } = req as AuthedRequest;
+  const email = String(req.body?.email ?? "").trim();
+  if (email && !EMAIL_PATTERN.test(email)) {
+    res.status(400).json({ error: "That doesn't look like a valid email address." });
+    return;
+  }
+  const user = await updateUserEmail(userId, email || null);
   if (!user) {
     res.status(401).json({ error: "Your session has expired. Please log in again." });
     return;

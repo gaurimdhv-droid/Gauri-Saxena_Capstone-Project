@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   getPerson,
+  markDebtPaid,
   removePerson,
   updatePerson,
   type PersonDebtSummary,
@@ -10,7 +11,6 @@ import {
 import { formatCurrency, formatDate } from "../lib/format";
 import { StatusBadge } from "../components/StatusBadge";
 import { ErrorBanner } from "../components/ErrorBanner";
-import { GmailSyncControl } from "../components/GmailSync";
 
 export function PersonDetail() {
   const { id } = useParams();
@@ -20,13 +20,13 @@ export function PersonDetail() {
   const [editing, setEditing] = useState(false);
   const [editFields, setEditFields] = useState({
     name: "",
+    email: "",
     relationship: "",
     notes: "",
     phoneNumber: "",
     keepFormal: false,
   });
   const [saving, setSaving] = useState(false);
-  const [checking, setChecking] = useState(false);
   const [removing, setRemoving] = useState(false);
 
   function load() {
@@ -36,6 +36,7 @@ export function PersonDetail() {
         setPerson(data);
         setEditFields({
           name: data.name,
+          email: data.email ?? "",
           relationship: data.relationship ?? "",
           notes: data.notes ?? "",
           phoneNumber: data.phoneNumber ?? "",
@@ -68,31 +69,14 @@ export function PersonDetail() {
     }
   }
 
-  async function checkVerification() {
-    setChecking(true);
-    try {
-      load();
-    } finally {
-      setChecking(false);
-    }
-  }
-
   async function handleRemove() {
     if (!person) return;
-    if (person.debts.length > 0) {
-      window.alert(
-        `${person.name} still has ${person.debts.length} debt(s). Remove ${
-          person.debts.length === 1 ? "it" : "them"
-        } first (below), then you can delete this person.`
-      );
-      return;
-    }
-    const label = person.telegramUsername ? `@${person.telegramUsername}` : "no Telegram username";
-    if (
-      !window.confirm(
-        `Remove ${person.name} (${label})?\n\nThis does not affect any of their expenses.`
-      )
-    ) {
+    const count = person.debts.length;
+    const debtsNote =
+      count > 0
+        ? `Their ${count} debt${count === 1 ? "" : "s"} and reminder history will be removed too. `
+        : "";
+    if (!window.confirm(`Remove ${person.name}?\n\n${debtsNote}Your expenses stay as they are.`)) {
       return;
     }
     setRemoving(true);
@@ -119,8 +103,7 @@ export function PersonDetail() {
           <div>
             <h1 className="font-display text-2xl font-bold text-ink">{person.name}</h1>
             <p className="text-sm text-ink-faint">
-              {person.telegramUsername ? `@${person.telegramUsername}` : "No Telegram username"} ·{" "}
-              {person.relationship ?? "no relationship set"}
+              {person.email ?? "No email yet"} · {person.relationship ?? "no relationship set"}
               {person.phoneNumber && <> · {person.phoneNumber}</>}
               {person.keepFormal && <> · restrained/formal reminders</>}
             </p>
@@ -129,6 +112,12 @@ export function PersonDetail() {
         ) : (
           <div className="w-full max-w-sm space-y-3">
             <Field label="Name" value={editFields.name} onChange={(v) => setEditFields({ ...editFields, name: v })} />
+            <Field
+              label="Email"
+              type="email"
+              value={editFields.email}
+              onChange={(v) => setEditFields({ ...editFields, email: v })}
+            />
             <Field
               label="Relationship"
               value={editFields.relationship}
@@ -177,44 +166,11 @@ export function PersonDetail() {
         )}
       </div>
 
-      <div className="mb-6 rounded-2xl border border-border bg-card p-5">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-sm font-semibold uppercase tracking-wide text-ink-soft">Telegram verification</h2>
-            <p className="mt-1 text-sm">
-              {person.telegramVerified ? (
-                <span className="font-medium text-[var(--color-success)]">
-                  Verified — {person.telegramUsername ? `@${person.telegramUsername}` : person.name} can be sent to
-                </span>
-              ) : (
-                <span className="text-ink-soft">Not verified yet</span>
-              )}
-            </p>
-          </div>
-          <button
-            onClick={checkVerification}
-            disabled={checking}
-            className="rounded-full border border-border px-4 py-1.5 text-sm font-medium text-ink hover:border-ink/40 disabled:opacity-40"
-          >
-            {checking ? "Checking…" : "Check status"}
-          </button>
+      {!person.email && !editing && (
+        <div className="mb-6 rounded-2xl border border-border bg-card p-5 text-sm text-ink-soft">
+          Reminders are sent by email. Add {person.name}'s email address (Edit, above) to send them reminders.
         </div>
-        {!person.telegramVerified && (
-          <div className="mt-3 space-y-2 text-xs text-ink-faint">
-            <p>
-              A phone number or typed username alone doesn't prove this is really their account — and if they
-              haven't set a public Telegram username, the bot can't identify them from a message alone either.
-            </p>
-            <p>
-              Send {person.name} this code and ask them to message it to the bot (works whether or not they have a
-              username):
-            </p>
-            <p className="rounded-lg bg-ink/5 px-3 py-2 font-mono text-sm tracking-widest text-ink">
-              {person.verificationCode}
-            </p>
-          </div>
-        )}
-      </div>
+      )}
 
       <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-ink-soft">Debt history</h2>
 
@@ -228,8 +184,7 @@ export function PersonDetail() {
             <PersonDebtRow
               key={debt.id}
               debt={debt}
-              onSynced={(summary) => updatePersonDebt(debt.id, { gmailSync: summary })}
-              onGmailMarkedPaid={(paidAt) => updatePersonDebt(debt.id, { status: "PAID", paidAt })}
+              onMarkedPaid={(paidAt) => updatePersonDebt(debt.id, { status: "PAID", paidAt })}
             />
           ))}
         </div>
@@ -248,22 +203,33 @@ export function PersonDetail() {
 }
 
 /**
- * One row in this person's debt history. The whole row used to be a single <Link> to the parent
- * expense — split here into the Link (name/date/amount/status, still navigates on click) plus a
- * separate Sync control underneath, since an interactive Sync button can't be nested inside an
- * anchor. Only rendered as its own component (rather than inline in a .map) because GmailSyncControl
- * needs its own per-row state (in-flight guard, expanded/dismissed) — hooks can't live inside a
- * .map callback.
+ * One row in this person's debt history: the Link (name/date/amount/status) to the parent expense,
+ * plus — while unpaid — a "Mark as paid" button underneath, since only the user can confirm the
+ * money actually arrived. Its own component so each row keeps its own in-flight/error state.
  */
 function PersonDebtRow({
   debt,
-  onSynced,
-  onGmailMarkedPaid,
+  onMarkedPaid,
 }: {
   debt: PersonDebtSummary;
-  onSynced: (summary: NonNullable<PersonDebtSummary["gmailSync"]>) => void;
-  onGmailMarkedPaid: (paidAt: string | null) => void;
+  onMarkedPaid: (paidAt: string | null) => void;
 }) {
+  const [marking, setMarking] = useState(false);
+  const [markError, setMarkError] = useState<string | null>(null);
+
+  async function handleMarkPaid() {
+    setMarking(true);
+    setMarkError(null);
+    try {
+      const updated = await markDebtPaid(debt.id);
+      onMarkedPaid(updated.paidAt);
+    } catch (err) {
+      setMarkError(err instanceof Error ? err.message : "Couldn't mark this as paid.");
+    } finally {
+      setMarking(false);
+    }
+  }
+
   return (
     <div className="rounded-2xl border border-border bg-card p-4">
       <Link
@@ -280,24 +246,43 @@ function PersonDebtRow({
         </div>
       </Link>
       {debt.status === "UNPAID" && (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={handleMarkPaid}
+            disabled={marking}
+            className="rounded-full border border-border px-4 py-1.5 text-xs font-medium text-ink hover:border-ink/40 disabled:opacity-40"
+          >
+            {marking ? "Updating…" : "Mark as paid"}
+          </button>
+          <span className="text-xs text-ink-faint">Got the money? This stops reminders and sends a thank-you.</span>
+        </div>
+      )}
+      {markError && (
         <div className="mt-2">
-          <GmailSyncControl
-            debtId={debt.id}
-            gmailSync={debt.gmailSync}
-            onSynced={onSynced}
-            onMarkedPaid={onGmailMarkedPaid}
-          />
+          <ErrorBanner message={markError} />
         </div>
       )}
     </div>
   );
 }
 
-function Field({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
+function Field({
+  label,
+  value,
+  onChange,
+  type = "text",
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  type?: string;
+}) {
   return (
     <label className="block">
       <span className="mb-1 block text-sm font-medium text-ink">{label}</span>
       <input
+        type={type}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         className="w-full rounded-lg border border-border bg-paper px-3 py-2 text-ink outline-none focus:border-ink"

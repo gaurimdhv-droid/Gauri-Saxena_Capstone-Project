@@ -1,6 +1,6 @@
 /**
  * Reminder Skill — the permanent send-attempt history. A row here is only
- * ever written once telegramSkill has actually tried to deliver a message;
+ * ever written once emailSkill has actually tried to deliver a message;
  * a SENT row is only ever written after a genuinely successful send.
  */
 
@@ -21,7 +21,7 @@ export function logReminder(
     message: string;
     tone: string | null;
     status: ReminderStatus;
-    telegramMessageId?: string | number | null;
+    messageId?: string | null;
   }
 ): Promise<Reminder> {
   return recordReminder(userId, input);
