@@ -1,35 +1,13 @@
 import multer from "multer";
-import { mkdirSync } from "node:fs";
-import { extname, resolve } from "node:path";
-import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import { UPLOADS_DIR } from "../paths.js";
 
 const ALLOWED_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/heic"]);
 
-// Created on first upload instead of at import time. On Vercel the filesystem is read-only, so a
-// top-level mkdirSync would crash the function on cold start. Note: uploads still don't persist on
-// Vercel; they need Vercel Blob (or S3/R2) before image uploads work in production.
-let uploadsDirReady = false;
-function ensureUploadsDir(): void {
-  if (uploadsDirReady) return;
-  mkdirSync(UPLOADS_DIR, { recursive: true });
-  uploadsDirReady = true;
-}
-
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => {
-    try {
-      ensureUploadsDir();
-      cb(null, UPLOADS_DIR);
-    } catch (error) {
-      cb(error as Error, UPLOADS_DIR);
-    }
-  },
-  filename: (_req, file, cb) => cb(null, `${randomUUID()}${extname(file.originalname) || ".jpg"}`),
-});
-
+// Images are held in memory only (never written to the function's disk, which doesn't persist on
+// Vercel). The expense route uploads the buffer to Vercel Blob and stores the returned URL.
 export const uploadImage = multer({
-  storage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     if (!ALLOWED_MIME_TYPES.has(file.mimetype)) {
@@ -40,8 +18,10 @@ export const uploadImage = multer({
   },
 });
 
-export function uploadPathToUrl(absolutePath: string): string {
-  const filename = absolutePath.split("/").pop()!;
+/** Stored image paths are either full Blob URLs (new uploads) or legacy local "/uploads/..." paths. */
+export function uploadPathToUrl(storedPath: string): string {
+  if (storedPath.startsWith("http")) return storedPath;
+  const filename = storedPath.split("/").pop()!;
   return `/uploads/${filename}`;
 }
 

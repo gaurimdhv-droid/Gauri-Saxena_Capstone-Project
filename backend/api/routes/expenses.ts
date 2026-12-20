@@ -1,6 +1,7 @@
 import { Router } from "express";
-import { readFile, unlink } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { extname } from "node:path";
+import { put, del } from "@vercel/blob";
 import * as agent from "../../../agent/debtCollectorAgent.js";
 import * as debtSkill from "../../../skills/debtSkill.js";
 import * as profileSkill from "../../../skills/profileSkill.js";
@@ -95,10 +96,7 @@ expensesRouter.post("/extract", (req, res) => {
     }
     debugLog(`upload received: originalname=${req.file.originalname}, mimetype=${req.file.mimetype}, size=${req.file.size} bytes`);
 
-    const cleanupUpload = () => unlink(req.file!.path).catch(() => {});
-
     if (!isGroqConfigured()) {
-      await cleanupUpload();
       res.status(503).json({
         error: "GROQ_API_KEY is not configured. Add it to your .env file to enable image reading.",
         aiNotConfigured: true,
@@ -107,16 +105,22 @@ expensesRouter.post("/extract", (req, res) => {
     }
 
     try {
-      const imageBuffer = await readFile(req.file.path);
-      const mediaType = EXT_TO_MIME[extname(req.file.path).toLowerCase()] ?? req.file.mimetype;
+      const imageBuffer = req.file.buffer;
+      const ext = extname(req.file.originalname).toLowerCase() || ".jpg";
+      const mediaType = EXT_TO_MIME[ext] ?? req.file.mimetype;
       debugLog(`resolved mediaType=${mediaType} (from extension, falling back to multer's reported mimetype)`);
       const { extraction, method, extractionFailed } = await agent.readImageExpense(imageBuffer, mediaType);
       debugLog(`extraction done via ${method}, extractionFailed=${Boolean(extractionFailed)}, items=${extraction.lineItems.length}`);
 
-      const expense = await agent.createImageExpense(userId, { extraction, method, imagePath: req.file.path });
+      // Stored only after a successful read, so a failed extraction doesn't leave an orphan file.
+      const blob = await put(`receipts/${randomUUID()}${ext}`, imageBuffer, {
+        access: "public",
+        contentType: mediaType,
+      });
+
+      const expense = await agent.createImageExpense(userId, { extraction, method, imagePath: blob.url });
       res.status(201).json(toExpensePayload(expense, { extractionMethod: method, extractionFailed }));
     } catch (error) {
-      await cleanupUpload();
       if (error instanceof AiNotConfiguredError) {
         res.status(503).json({ error: error.message, aiNotConfigured: true });
         return;
@@ -260,7 +264,7 @@ expensesRouter.patch("/:id", async (req, res) => {
  * that no debt can reference a missing expense (a real foreign key), so a debt still drafted
  * against this expense blocks the delete with a clear message rather than a raw DB error —
  * remove those debts first (via the existing debt-remove action), then this expense can go.
- * Best-effort deletes the uploaded image file, if any.
+ * Best-effort deletes the uploaded image from Blob, if any.
  */
 expensesRouter.delete("/:id", async (req, res) => {
   const userId = (req as unknown as AuthedRequest).userId;
@@ -279,6 +283,7 @@ expensesRouter.delete("/:id", async (req, res) => {
     res.status(404).json({ error: "Expense not found." });
     return;
   }
-  if (removed.imagePath) await unlink(removed.imagePath).catch(() => {});
+  // Only Blob URLs can be deleted; older local "/uploads/..." paths are ignored.
+  if (removed.imagePath?.startsWith("http")) await del(removed.imagePath).catch(() => {});
   res.status(204).end();
 });

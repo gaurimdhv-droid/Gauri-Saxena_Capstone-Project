@@ -6,6 +6,7 @@ import { UPLOADS_DIR } from "../paths.js";
 import { isGroqConfigured } from "../ai/groqClient.js";
 import { getBotUsername } from "../telegram/rawApi.js";
 import { findProjectRoot } from "../paths.js";
+import { ensureDatabaseReady } from "../database/database.js";
 import { authRouter } from "./routes/auth.js";
 import { peopleRouter } from "./routes/people.js";
 import { expensesRouter } from "./routes/expenses.js";
@@ -31,7 +32,15 @@ export function createApp(): express.Express {
   app.use("/uploads", express.static(UPLOADS_DIR));
 
   app.get("/api/health", async (_req, res) => {
+    // Actually touches Postgres, so a bad DATABASE_URL shows up here instead of as a 500 later.
+    let database = "ok";
+    try {
+      await ensureDatabaseReady();
+    } catch (error) {
+      database = `error: ${(error as Error).message}`;
+    }
     res.json({
+      database,
       aiConfigured: isGroqConfigured(),
       telegramConfigured: Boolean(process.env.TELEGRAM_BOT_TOKEN),
       gmailConfigured: isGmailConfigured(),

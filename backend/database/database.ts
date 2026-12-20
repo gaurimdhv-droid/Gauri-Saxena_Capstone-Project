@@ -48,6 +48,7 @@ function getPool(): Pool {
   pool = new Pool({
     connectionString,
     ssl: isLocal ? undefined : { rejectUnauthorized: false },
+    max: Number(process.env.DB_POOL_MAX) || 3, // serverless: keep per-instance connections low
   });
   return pool;
 }
@@ -379,6 +380,9 @@ function ensureSchema(): Promise<void> {
       END $$;
     `);
   })();
+  schemaReady.catch(() => {
+    schemaReady = undefined; // retry on the next call instead of caching a failure
+  });
   return schemaReady;
 }
 
