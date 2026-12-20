@@ -42,7 +42,7 @@ function round2(n: number): number {
 
 // No tone picker: every reminder's tone comes from the backend's escalation ladder (the first one is
 // Casual — see skills/escalationSkill.ts), and the person's own context (relationship, description,
-// the extra context typed here) can override it. The badge shows the tone actually used.
+// any extra context) can override it. The badge shows the tone actually used.
 const PAYMENT_METHODS = ["UPI", "Google Pay", "Cash", "Card", "Bank Transfer", "Other"];
 const DESIRED_ACTIONS = [
   "Send their share",
@@ -177,7 +177,6 @@ export function AddExpenseFlow() {
   const [creatingDebts, setCreatingDebts] = useState(false);
 
   // Optional context for the AI message — applied to every recipient created from this bill.
-  const [additionalContext, setAdditionalContext] = useState("");
   const [desiredActionChoice, setDesiredActionChoice] = useState("");
   const [customDesiredAction, setCustomDesiredAction] = useState("");
 
@@ -397,14 +396,20 @@ export function AddExpenseFlow() {
     setItemAssignments((prev) => ({ ...prev, [id]: new Set([payerKey, ...Array.from(selectedPeopleIds, String)]) }));
   }
 
+  // "Pay the full amount" means the friends cover the whole bill (not "Me"), so the per-item
+  // toggles are locked while it's chosen. itemAssignments is left alone, so un-choosing restores it.
+  const payFull = desiredActionChoice === "Pay the full amount";
+  const assignedTo = (itemId: string) =>
+    payFull ? new Set(Array.from(selectedPeopleIds, String)) : (itemAssignments[itemId] ?? new Set<string>());
+
   const allItemsTotal = editableItems.reduce((sum, i) => sum + itemLineTotal(i), 0);
   const netExtraCharges =
     (expense?.tax ?? 0) + (expense?.serviceCharge ?? 0) - (expense?.discount ?? 0) + (expense?.tip ?? 0);
   const hasExtraCharges = netExtraCharges !== 0;
   const taxAdjustment =
-    taxHandling === "proportional" ? netExtraCharges : taxHandling === "excluded" ? 0 : Number(manualTaxAdjustment || 0);
+    payFull || taxHandling === "proportional" ? netExtraCharges : taxHandling === "excluded" ? 0 : Number(manualTaxAdjustment || 0);
   const previewAdjustedTotal = allItemsTotal + (hasExtraCharges ? taxAdjustment : 0);
-  const anyItemUnassigned = editableItems.some((item) => (itemAssignments[item.id]?.size ?? 0) === 0);
+  const anyItemUnassigned = editableItems.some((item) => assignedTo(item.id).size === 0);
 
   const resolvedDesiredAction = desiredActionChoice === "Other" ? customDesiredAction.trim() : desiredActionChoice;
 
@@ -433,7 +438,7 @@ export function AddExpenseFlow() {
     const perPersonItems = new Map<string, Array<{ name: string; amount: number }>>();
 
     for (const item of editableItems) {
-      const assigned = itemAssignments[item.id] ?? new Set<string>();
+      const assigned = assignedTo(item.id);
       const price = itemLineTotal(item);
       const share = assigned.size > 0 ? price / assigned.size : 0;
       for (const key of assigned) {
@@ -526,7 +531,6 @@ export function AddExpenseFlow() {
             mode: "CUSTOM",
             customAmount: r.amount,
             selectedItems: r.items.length > 0 ? r.items : undefined,
-            additionalContext: additionalContext.trim() || undefined,
             desiredAction: resolvedDesiredAction || undefined,
           })
         )
@@ -968,7 +972,7 @@ export function AddExpenseFlow() {
 
           <div className="space-y-3">
             {editableItems.map((item) => {
-              const assigned = itemAssignments[item.id] ?? new Set<string>();
+              const assigned = assignedTo(item.id);
               return (
                 <div
                   key={item.id}
@@ -1004,8 +1008,9 @@ export function AddExpenseFlow() {
                     <span className="text-xs text-ink-faint">Had this:</span>
                     <button
                       type="button"
+                      disabled={payFull}
                       onClick={() => toggleItemPerson(item.id, payerKey)}
-                      className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                      className={`disabled:cursor-not-allowed disabled:opacity-40 rounded-full px-3 py-1 text-xs font-medium transition-colors ${
                         assigned.has(payerKey) ? "bg-ink text-paper" : "bg-ink/5 text-ink-soft hover:bg-ink/10"
                       }`}
                     >
@@ -1019,8 +1024,9 @@ export function AddExpenseFlow() {
                           <button
                             key={p.id}
                             type="button"
+                            disabled={payFull}
                             onClick={() => toggleItemPerson(item.id, key)}
-                            className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                            className={`disabled:cursor-not-allowed disabled:opacity-40 rounded-full px-3 py-1 text-xs font-medium transition-colors ${
                               assigned.has(key) ? "bg-ink text-paper" : "bg-ink/5 text-ink-soft hover:bg-ink/10"
                             }`}
                           >
@@ -1053,7 +1059,7 @@ export function AddExpenseFlow() {
             <span>{formatCurrency(expense.total)}</span>
           </div>
 
-          {hasExtraCharges && (
+          {hasExtraCharges && !payFull && (
             <div className="mt-4 space-y-3 rounded-2xl border border-border bg-card p-5">
               <p className="text-sm font-medium text-ink">
                 This bill has tax/service/discount/tip ({formatCurrency(netExtraCharges)} net) — how should it apply?
@@ -1095,17 +1101,6 @@ export function AddExpenseFlow() {
           )}
 
           <div className="mt-6 space-y-4 rounded-2xl border border-border bg-card p-5">
-            <label className="block">
-              <span className="mb-1 block text-sm font-medium text-ink">Additional context (optional)</span>
-              <textarea
-                value={additionalContext}
-                onChange={(e) => setAdditionalContext(e.target.value)}
-                placeholder="Anything worth knowing — e.g. they already said they'd pay Friday"
-                rows={2}
-                className="w-full resize-none rounded-lg border border-border bg-paper p-3 text-sm text-ink outline-none focus:border-ink"
-              />
-            </label>
-
             <div>
               <span className="mb-1 block text-sm font-medium text-ink">What do you want them to do? (optional)</span>
               <div className="flex flex-wrap gap-2">
@@ -1122,6 +1117,12 @@ export function AddExpenseFlow() {
                   </button>
                 ))}
               </div>
+              {payFull && (
+                <p className="mt-2 text-xs text-ink-faint">
+                  The item toggles are off: the whole bill, including any tax or tip, goes to the friends you picked
+                  (split equally if more than one). Tap the option again to choose who had what.
+                </p>
+              )}
               {desiredActionChoice === "Other" && (
                 <input
                   value={customDesiredAction}
