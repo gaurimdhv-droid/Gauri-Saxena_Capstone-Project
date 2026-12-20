@@ -90,7 +90,7 @@ export function Settings() {
   );
 }
 
-/** The user's own email — the Reply-To on every reminder they send, so friends' replies reach them. */
+/** The user's own email. Replies and copies go here unless the server sets REPLY_COPY_EMAIL (user.replyCopyEmail). */
 function YourEmailCard() {
   const { user, updateEmail } = useAuth();
   const [email, setEmail] = useState(user?.email ?? "");
@@ -121,7 +121,9 @@ function YourEmailCard() {
     <form id="your-email" onSubmit={handleSave} className="rounded-2xl border border-border bg-card p-5">
       <h2 className="text-sm font-semibold text-ink">Your email</h2>
       <p className="mt-1 text-sm text-ink-faint">
-        You get a copy of every reminder you send here, and when a friend replies, the reply comes here too.
+        {user?.replyCopyEmail && user.replyCopyEmail !== user.email
+          ? `Right now, copies of your reminders and your friends' replies go to ${user.replyCopyEmail}, not to this address.`
+          : "You get a copy of every reminder you send here, and when a friend replies, the reply comes here too."}
       </p>
       <div className="mt-3 flex flex-wrap gap-2">
         <input
@@ -142,7 +144,7 @@ function YourEmailCard() {
           {saving ? "Saving…" : "Save"}
         </button>
       </div>
-      {saved && <p className="mt-2 text-sm text-[var(--color-success)]">Saved. Replies will come here.</p>}
+      {saved && <p className="mt-2 text-sm text-[var(--color-success)]">Saved.</p>}
       {error && (
         <div className="mt-2">
           <ErrorBanner message={error} />

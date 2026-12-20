@@ -23,7 +23,6 @@ export function PersonDetail() {
     email: "",
     relationship: "",
     notes: "",
-    phoneNumber: "",
     keepFormal: false,
   });
   const [saving, setSaving] = useState(false);
@@ -39,7 +38,6 @@ export function PersonDetail() {
           email: data.email ?? "",
           relationship: data.relationship ?? "",
           notes: data.notes ?? "",
-          phoneNumber: data.phoneNumber ?? "",
           keepFormal: data.keepFormal,
         });
       })
@@ -104,7 +102,6 @@ export function PersonDetail() {
             <h1 className="font-display text-2xl font-bold text-ink">{person.name}</h1>
             <p className="text-sm text-ink-faint">
               {person.email ?? "No email yet"} · {person.relationship ?? "no relationship set"}
-              {person.phoneNumber && <> · {person.phoneNumber}</>}
               {person.keepFormal && <> · restrained/formal reminders</>}
             </p>
             {person.notes && <p className="mt-2 text-sm text-ink-soft">{person.notes}</p>}
@@ -122,11 +119,6 @@ export function PersonDetail() {
               label="Relationship"
               value={editFields.relationship}
               onChange={(v) => setEditFields({ ...editFields, relationship: v })}
-            />
-            <Field
-              label="Phone number"
-              value={editFields.phoneNumber}
-              onChange={(v) => setEditFields({ ...editFields, phoneNumber: v })}
             />
             <Field
               label="Describe them (shapes reminder tone)"

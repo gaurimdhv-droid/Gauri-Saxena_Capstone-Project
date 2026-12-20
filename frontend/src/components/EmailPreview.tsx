@@ -24,9 +24,9 @@ export function EmailPreview({ personName, personEmail }: { personName: string; 
         <p>
           <span className="font-medium text-ink-soft">To:</span> {email}
         </p>
-        {user?.email && (
+        {user?.replyCopyEmail && (
           <p>
-            <span className="font-medium text-ink-soft">Replies and your copy go to:</span> {user.email}
+            <span className="font-medium text-ink-soft">Replies and your copy go to:</span> {user.replyCopyEmail}
           </p>
         )}
         <p>

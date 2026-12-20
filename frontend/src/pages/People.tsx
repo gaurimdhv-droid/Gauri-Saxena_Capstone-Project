@@ -16,7 +16,6 @@ export function People() {
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
-  const [phoneNumber, setPhoneNumber] = useState("");
   const [relationship, setRelationship] = useState("");
   const [notes, setNotes] = useState("");
   const [keepFormal, setKeepFormal] = useState(false);
@@ -64,14 +63,12 @@ export function People() {
       await createPerson({
         name: name.trim(),
         email: email.trim() || undefined,
-        phoneNumber: phoneNumber.trim() || undefined,
         relationship: relationship.trim() || undefined,
         notes: notes.trim() || undefined,
         keepFormal,
       });
       setName("");
       setEmail("");
-      setPhoneNumber("");
       setRelationship("");
       setNotes("");
       setKeepFormal(false);
@@ -144,10 +141,7 @@ export function People() {
             <p className="-mt-1 text-xs text-ink-faint">
               Optional, but the AI uses this to decide how cheeky or polite each reminder should be.
             </p>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <Field label="Relationship" value={relationship} onChange={setRelationship} placeholder="Friend, roommate, professor…" />
-              <Field label="Phone number" value={phoneNumber} onChange={setPhoneNumber} placeholder="Optional — helps match UPI payments" />
-            </div>
+            <Field label="Relationship" value={relationship} onChange={setRelationship} placeholder="Friend, roommate, professor…" />
             <Field
               label="Describe them"
               value={notes}

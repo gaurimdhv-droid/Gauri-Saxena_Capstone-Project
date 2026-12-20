@@ -162,7 +162,6 @@ export function AddExpenseFlow() {
   const [newPersonName, setNewPersonName] = useState("");
   const [newPersonEmail, setNewPersonEmail] = useState("");
   const [newPersonRelationship, setNewPersonRelationship] = useState("");
-  const [newPersonPhone, setNewPersonPhone] = useState("");
   const [newPersonDescription, setNewPersonDescription] = useState("");
   const [personError, setPersonError] = useState<string | null>(null);
   const [savingPerson, setSavingPerson] = useState(false);
@@ -300,7 +299,6 @@ export function AddExpenseFlow() {
         name: newPersonName.trim(),
         email: newPersonEmail.trim() || undefined,
         relationship: newPersonRelationship.trim() || undefined,
-        phoneNumber: newPersonPhone.trim() || undefined,
         notes: newPersonDescription.trim() || undefined,
       });
       await loadPeople();
@@ -309,7 +307,6 @@ export function AddExpenseFlow() {
       setNewPersonName("");
       setNewPersonEmail("");
       setNewPersonRelationship("");
-      setNewPersonPhone("");
       setNewPersonDescription("");
     } catch (err) {
       setPersonError(err instanceof Error ? err.message : "Couldn't save that person.");
@@ -904,7 +901,6 @@ export function AddExpenseFlow() {
               <EmailPreview personName={newPersonName} personEmail={newPersonEmail} />
               <p className="pt-2 text-sm font-semibold text-ink">2. Add context so the reminder sounds like you</p>
               <Field label="Relationship" value={newPersonRelationship} onChange={setNewPersonRelationship} placeholder="Friend, roommate, coworker…" />
-              <Field label="Phone number" value={newPersonPhone} onChange={setNewPersonPhone} placeholder="Optional — helps match UPI payments" />
               <label className="block">
                 <span className="mb-1 block text-sm font-medium text-ink">
                   Describe them (optional, but shapes the reminder's tone)

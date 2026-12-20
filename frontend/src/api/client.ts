@@ -54,6 +54,8 @@ export interface AuthedUser {
   name: string | null;
   /** The user's own email — replies to their reminder emails go here. */
   email: string | null;
+  /** Where replies and the blind copy actually go: the server's REPLY_COPY_EMAIL, else `email`. */
+  replyCopyEmail: string | null;
   /** e.g. "AB3D-9F2K" — the only way back into this account from a browser/device with no session
    * cookie. Shown once at signup and persistently in Settings. */
   recoveryCode: string;
