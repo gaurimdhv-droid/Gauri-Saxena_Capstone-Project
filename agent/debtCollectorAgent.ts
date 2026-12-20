@@ -181,10 +181,13 @@ async function describeDebt(userId: number, debt: ExpenseDebt): Promise<string> 
   return expense?.merchant ? `${amount} for ${expense.merchant}` : amount;
 }
 
-/** The app-user's own name (so each email says who is actually asking) and email (where replies go). */
+/**
+ * The app-user's own name (so each email says who is actually asking) and where replies and the
+ * blind copy go: REPLY_COPY_EMAIL for every account if set, otherwise the app-user's own email.
+ */
 async function sender(userId: number): Promise<{ name: string; replyTo: string | null }> {
   const user = await getUserById(userId);
-  return { name: user?.name?.trim() || "A friend", replyTo: user?.email?.trim() || null };
+  return { name: user?.name?.trim() || "A friend", replyTo: process.env.REPLY_COPY_EMAIL?.trim() || user?.email?.trim() || null };
 }
 
 export async function sendReminder(userId: number, debt: ExpenseDebt, person: Person) {

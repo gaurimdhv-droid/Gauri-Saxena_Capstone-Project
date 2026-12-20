@@ -28,7 +28,7 @@ function setSessionCookie(res: import("express").Response, token: string): void 
 }
 
 function toAuthedJson(user: UserRecord) {
-  return { id: user.id, name: user.name, email: user.email, recoveryCode: formatRecoveryCode(user.telegram_username) };
+  return { id: user.id, name: user.name, email: user.email, replyCopyEmail: process.env.REPLY_COPY_EMAIL?.trim() || user.email, recoveryCode: formatRecoveryCode(user.telegram_username) };
 }
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
