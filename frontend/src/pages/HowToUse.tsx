@@ -105,8 +105,8 @@ export function HowToUse() {
           Resend and use it for <code>RESEND_FROM_EMAIL</code>.
         </Faq>
         <Faq q="Where do replies go?">
-          Straight to your own inbox: the email you added when you signed up. You also get a copy of every reminder
-          there, so you can see exactly what was sent. You can change it any time in{" "}
+          Normally to your own inbox, along with a copy of every reminder. If this app has one fixed reply address set
+          up, both go there instead. The address in use is shown in the email preview. Your own email is in{" "}
           <Link to="/settings" className="font-medium text-ink underline">Settings</Link>.
         </Faq>
       </dl>

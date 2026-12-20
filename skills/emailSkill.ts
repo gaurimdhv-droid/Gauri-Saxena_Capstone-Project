@@ -29,7 +29,7 @@ export interface EmailFraming {
   subject: string;
   /** Who is asking — the app-user's own name, so the recipient knows who the email is really from. */
   senderName: string;
-  /** The sender's own email (set on their account): the friend's replies go here, and so does a blind copy. */
+  /** REPLY_COPY_EMAIL, else the sender's account email: the friend's replies go here, and so does a blind copy. */
   replyTo: string | null;
 }
 

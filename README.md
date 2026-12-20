@@ -21,7 +21,7 @@ Message generation (`backend/ai/types.ts`'s `REMINDER_SYSTEM_PROMPT`, called fro
 
 ## Running it
 
-1. All settings live in one git-ignored file, `.env`, at the project root. You need `DATABASE_URL`, `RESEND_API_KEY` and `RESEND_FROM_EMAIL` (from resend.com). `GROQ_API_KEY` (console.groq.com) is optional: without it, reminders come from the built-in 300-message library and receipts are read without AI. Each setting is explained by a comment in the file.
+1. All settings live in one git-ignored file, `.env`, at the project root. You need `DATABASE_URL`, `RESEND_API_KEY` and `RESEND_FROM_EMAIL` (from resend.com). `GROQ_API_KEY` (console.groq.com) is optional: without it, reminders come from the built-in 300-message library and receipts are read without AI. Each setting is explained by a comment in the file. Set `REPLY_COPY_EMAIL` to send every account's replies and blind copies to one address instead of the sender's own.
 2. `npm install` (and `npm --prefix frontend install` once, for the web app).
 3. `npm run dev` — starts the API and the web app together.
 4. Open `http://localhost:5173`.
