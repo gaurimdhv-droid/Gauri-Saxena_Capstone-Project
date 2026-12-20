@@ -40,16 +40,16 @@ export function Layout() {
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
             <NavLink
-              to="/people?add=1"
-              className="whitespace-nowrap rounded-full border border-border bg-card px-3.5 py-1.5 text-sm font-medium text-ink transition-colors hover:border-ink/30"
-            >
-              + Add People
-            </NavLink>
-            <NavLink
               to="/add-expense"
               className="whitespace-nowrap rounded-full bg-accent px-3.5 py-1.5 text-sm font-semibold text-white shadow-[0_6px_16px_-6px_rgba(228,87,46,0.6)] transition-transform hover:-translate-y-px"
             >
               + Add Expense
+            </NavLink>
+            <NavLink
+              to="/people?add=1"
+              className="whitespace-nowrap rounded-full border border-border bg-card px-3.5 py-1.5 text-sm font-medium text-ink transition-colors hover:border-ink/30"
+            >
+              + Add People
             </NavLink>
             <NavLink
               to="/settings"
